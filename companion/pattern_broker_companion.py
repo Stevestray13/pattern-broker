@@ -8,6 +8,7 @@ Commands (PC version)
   python pattern_broker_companion.py houses    list the auction houses and how full they are
   python pattern_broker_companion.py fetch     download once, update history, write the addon file
   python pattern_broker_companion.py run       keep running: check for a new snapshot every 10 minutes
+  python pattern_broker_companion.py seed      send this PC's price history to the cloud, once (needs [cloud])
   python pattern_broker_companion.py play      while you play: cloud prices + your own trades into the addon
                                                (no Blizzard key needed; see [cloud] in config.ini)
   python pattern_broker_companion.py export    rewrite the addon file from saved history only
@@ -28,6 +29,7 @@ import configparser
 import gzip
 import http.client
 import json
+import lzma
 import math
 import os
 import sqlite3
@@ -1980,9 +1982,9 @@ def download_cloud_history(repo: str, target: Path) -> bool:
     return True
 
 
-def cloud_houses(cfg, repo: str) -> list[tuple[str, int]]:
+def cloud_houses(cfg, repo: str, prefer_config: bool = True) -> list[tuple[str, int]]:
     """The houses from config.ini, or else the ones the cloud updater uses (from the phone app's data)."""
-    houses = house_list(cfg)
+    houses = house_list(cfg) if prefer_config else []
     if houses:
         return houses
     owner, _, name = repo.partition("/")
@@ -2029,22 +2031,26 @@ def github(token: str, method: str, path: str, body: dict | None = None) -> dict
         return json.load(resp)
 
 
-def upload_live(repo: str, token: str, scans: dict):
-    """Put your latest scans on the 'live' branch as live.json, for the phone app. One commit only,
-    replaced every time, so the repository doesn't grow."""
-    payload = json.dumps({"generated": int(time.time()), "houses": scans}, separators=(",", ":")).encode()
+def upload_branch(repo: str, token: str, branch: str, name: str, payload: bytes, message: str):
+    """Put one file on its own branch as a single commit, replaced every time, so the repository doesn't grow."""
     blob = github(token, "POST", f"/repos/{repo}/git/blobs",
                   {"content": base64.b64encode(payload).decode(), "encoding": "base64"})
     tree = github(token, "POST", f"/repos/{repo}/git/trees",
-                  {"tree": [{"path": "live.json", "mode": "100644", "type": "blob", "sha": blob["sha"]}]})
+                  {"tree": [{"path": name, "mode": "100644", "type": "blob", "sha": blob["sha"]}]})
     commit = github(token, "POST", f"/repos/{repo}/git/commits",
-                    {"message": "Your latest auction house scan", "tree": tree["sha"], "parents": []})
+                    {"message": message, "tree": tree["sha"], "parents": []})
     try:
-        github(token, "PATCH", f"/repos/{repo}/git/refs/heads/live", {"sha": commit["sha"], "force": True})
+        github(token, "PATCH", f"/repos/{repo}/git/refs/heads/{branch}", {"sha": commit["sha"], "force": True})
     except urllib.error.HTTPError as err:
         if err.code not in (404, 422):              # 422/404: the branch doesn't exist yet
             raise
-        github(token, "POST", f"/repos/{repo}/git/refs", {"ref": "refs/heads/live", "sha": commit["sha"]})
+        github(token, "POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
+
+
+def upload_live(repo: str, token: str, scans: dict):
+    """Your latest scans on the 'live' branch as live.json, for the phone app."""
+    payload = json.dumps({"generated": int(time.time()), "houses": scans}, separators=(",", ":")).encode()
+    upload_branch(repo, token, "live", "live.json", payload, "Your latest auction house scan")
 
 
 def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dict:
@@ -2069,6 +2075,55 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
             print(f"{datetime.now():%H:%M}  Sent your {kind} scan from {when} to the phone app "
                   f"({len(v['items']):,} items).")
     return {**sent, **{k: v["t"] for k, v in scans.items()}}
+
+
+SEED_HOURLY_DAYS = 7               # what the cloud keeps hour by hour; older days go as one row per day
+SEED_KEEP_DAYS = 90
+
+
+def cmd_seed(cfg, db):
+    """Send the price history this PC collected to the cloud, once, so the cloud doesn't start from zero.
+    Only prices and sales of the cloud's auction houses go: never your trades or anything personal (the
+    repository is public). The cloud's next run merges it, keeping its own data where both have an hour."""
+    repo = cloud_repo(cfg)
+    token = cfg.get("cloud", "token", fallback="").strip()
+    if not token or token.startswith("PUT_"):
+        sys.exit("Set [cloud] token in config.ini first (see the README, part 2 step I).")
+    houses = cloud_houses(cfg, repo, prefer_config=False)
+    ids = {house_id for _, house_id in houses}
+    found = {h: (n, lo, hi) for h, n, lo, hi in db.execute(
+        "SELECT house, COUNT(*), MIN(ts), MAX(ts) FROM snapshots GROUP BY house")}
+    print("The cloud uses: " + ", ".join(f"{kind} {house_id}" for kind, house_id in houses))
+    for h, (n, lo, hi) in sorted(found.items()):
+        print(f"  this PC has house {h}: {n} hourly snapshots, {datetime.fromtimestamp(lo):%d %b %H:%M} to "
+              f"{datetime.fromtimestamp(hi):%d %b %H:%M}" + ("" if h in ids else "  (not used by the cloud: left out)"))
+    days = db.execute(f"SELECT COUNT(DISTINCT day) FROM daily WHERE house IN ({','.join('?' * len(ids))})",
+                      tuple(ids)).fetchone()[0]
+    if not any(h in ids for h in found) and not days:
+        sys.exit("This PC has no history for the cloud's auction houses, so there is nothing to send.")
+    tmp = HERE / "history_seed.sqlite"
+    tmp.unlink(missing_ok=True)
+    seed = sqlite3.connect(tmp)
+    db.backup(seed)                                   # a copy: your own history file is left as it is
+    marks = ",".join("?" * len(ids))
+    with seed:
+        for table in ("snapshots", "prices", "daily"):
+            seed.execute(f"DELETE FROM {table} WHERE house NOT IN ({marks})", tuple(ids))
+        for table in ("trades", "predictions", "alerts_sent", "meta", "prev_auctions"):
+            seed.execute(f"DELETE FROM {table}")      # personal, or only useful on this PC
+    prune(seed, hourly_days=SEED_HOURLY_DAYS, keep_days=SEED_KEEP_DAYS)
+    seed.execute("VACUUM")
+    seed.close()
+    print("Packing it...")
+    packed = lzma.compress(tmp.read_bytes(), preset=6)
+    tmp.unlink(missing_ok=True)
+    print(f"Sending {len(packed) / 1e6:.1f} MB to github.com/{repo} ...")
+    try:
+        upload_branch(repo, token, "seed", "history-seed.sqlite.xz", packed, "Price history from the PC companion")
+    except urllib.error.HTTPError as err:
+        hint = " Check [cloud] token in config.ini (it needs Contents: Read and write)." if err.code in (401, 403, 404) else ""
+        sys.exit(f"Couldn't send it (GitHub said {err.code}).{hint}")
+    print("Sent. The cloud merges it on its next run (within half an hour), then removes the copy.")
 
 
 def cmd_play(cfg):
@@ -2145,6 +2200,8 @@ def main(argv: list[str]):
         cmd_record(cfg, db)
     elif command == "learn":
         cmd_learn(cfg, db)
+    elif command == "seed":
+        cmd_seed(cfg, db)
     else:
         print(__doc__)
 

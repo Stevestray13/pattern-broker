@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import lzma
 import os
 import shutil
 import sys
@@ -29,6 +30,9 @@ import pattern_broker_companion as pb  # noqa: E402
 
 DB_GZ = ROOT / "history.sqlite.gz"     # restored from / saved to the 'data' branch by the workflow
 DB = ROOT / "history.sqlite"
+SEED = ROOT / "history-seed.sqlite.xz"   # price history sent once from the PC companion ('seed' branch)
+SEED_DB = ROOT / "history-seed.sqlite"
+SEED_DONE = ROOT / "seed_merged"         # tells the workflow it can remove the 'seed' branch
 OUT = ROOT / "site_out"
 NAME_LOOKUPS_PER_RUN = 400
 
@@ -56,6 +60,34 @@ def restore_db():
     if DB_GZ.exists():
         with gzip.open(DB_GZ, "rb") as src, open(DB, "wb") as dst:
             shutil.copyfileobj(src, dst)
+
+
+def merge_seed(db, houses_cfg):
+    """Add the PC's history, for hours before the cloud's own first snapshot of each house (where both have
+    data, the cloud's is kept). Prices and sales only."""
+    if not SEED.exists():
+        return
+    SEED_DB.write_bytes(lzma.decompress(SEED.read_bytes()))
+    pb.open_db(SEED_DB).close()                      # same columns as here, even from an older version
+    db.execute("ATTACH DATABASE ? AS seed", (str(SEED_DB),))
+    cols = lambda t: ", ".join(r[1] for r in db.execute(f"PRAGMA main.table_info({t})"))
+    added = {}
+    with db:
+        for _, house in houses_cfg:
+            first = db.execute("SELECT MIN(ts) FROM snapshots WHERE house=?", (house,)).fetchone()[0] or 2 ** 62
+            for table, tcol in (("snapshots", "ts"), ("prices", "ts"), ("daily", "day")):
+                c = cols(table)
+                cur = db.execute(f"INSERT OR IGNORE INTO main.{table} ({c}) SELECT {c} FROM seed.{table} "
+                                 f"WHERE house=? AND {tcol} < ?", (house, first))
+                added[table] = added.get(table, 0) + cur.rowcount
+        for table in ("item_names", "recipes", "reagents"):
+            c = cols(table)
+            db.execute(f"INSERT OR IGNORE INTO main.{table} ({c}) SELECT {c} FROM seed.{table}")
+    db.execute("DETACH DATABASE seed")
+    SEED_DB.unlink(missing_ok=True)
+    SEED_DONE.touch()
+    print(f"Merged the PC's history: {added.get('snapshots', 0)} snapshots, {added.get('prices', 0):,} hourly prices, "
+          f"{added.get('daily', 0):,} daily rows.")
 
 
 def save_db(db):
@@ -158,6 +190,7 @@ def main():
 
     restore_db()
     db = pb.open_db(DB)
+    merge_seed(db, houses_cfg)
     new_data = pb.fetch_all(api, db, houses_cfg)
     pb.prune(db, hourly_days=7, keep_days=90)
     try:

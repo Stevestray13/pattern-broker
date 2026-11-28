@@ -3,3 +3,5 @@ config.ini
 *.sqlite.gz
 __pycache__/
 site_out/
+*.sqlite.xz
+seed_merged
