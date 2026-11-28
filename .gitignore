@@ -1,0 +1,5 @@
+config.ini
+*.sqlite
+*.sqlite.gz
+__pycache__/
+site_out/

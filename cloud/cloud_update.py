@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Pattern Broker cloud updater. GitHub Actions runs this every hour.
+
+It downloads the newest Blizzard snapshot for your auction houses, updates the price history,
+writes the phone app's data (data.json) and the addon's data file (PatternBroker_Data.lua),
+and sends phone alerts through ntfy.
+
+Settings come from GitHub (Settings > Secrets and variables > Actions):
+  secrets:   BNET_CLIENT_ID, BNET_CLIENT_SECRET
+  variables: HOUSES        e.g.  Horde=114,Blackwater=117   (leave unset to list the houses first)
+             REGION        eu (default) or us
+             NTFY_TOPIC    your private alert topic name (optional)
+             ALERT_MIN_PROFIT_GOLD   only alert deals worth at least this much (default 5)
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import shutil
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "companion"))
+import pattern_broker_companion as pb  # noqa: E402
+
+DB_GZ = ROOT / "history.sqlite.gz"     # restored from / saved to the 'data' branch by the workflow
+DB = ROOT / "history.sqlite"
+OUT = ROOT / "site_out"
+NAME_LOOKUPS_PER_RUN = 400
+
+
+def env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or default).strip()
+
+
+def parse_houses(raw: str) -> list[tuple[str, int]]:
+    out = []
+    for part in raw.replace(";", ",").split(","):
+        if "=" in part:
+            kind, hid = part.split("=", 1)
+            out.append((kind.strip().title(), int(hid.strip())))
+    return out
+
+
+def copy_site():
+    if OUT.exists():
+        shutil.rmtree(OUT)
+    shutil.copytree(ROOT / "site", OUT)
+
+
+def restore_db():
+    if DB_GZ.exists():
+        with gzip.open(DB_GZ, "rb") as src, open(DB, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+
+
+def save_db(db):
+    db.execute("VACUUM")
+    db.close()
+    with open(DB, "rb") as src, gzip.open(DB_GZ, "wb", compresslevel=9) as dst:
+        shutil.copyfileobj(src, dst)
+    print(f"History saved: {DB_GZ.stat().st_size / 1e6:.1f} MB compressed.")
+
+
+# --------------------------------------------------------------------------- phone alerts
+def notify(topic: str, title: str, message: str, click: str):
+    req = urllib.request.Request(f"https://ntfy.sh/{topic}", data=message.encode("utf-8"), method="POST",
+                                 headers={"Title": title.encode("utf-8").decode("latin-1", "ignore"),
+                                          "Tags": "moneybag", "Click": click})
+    try:
+        urllib.request.urlopen(req, timeout=20).read()
+    except Exception as err:
+        print(f"Alert not sent: {err}")
+
+
+def money(c: int) -> str:
+    g, s = c // 10000, (c % 10000) // 100
+    return f"{g}g {s:02d}s" if g else f"{s}s {c % 100:02d}c"
+
+
+def send_alerts(db, houses: dict, deals: dict, item_names: dict, watchlist: list, topic: str, site_url: str):
+    if not topic:
+        return
+    now = int(time.time())
+    min_profit = float(env("ALERT_MIN_PROFIT_GOLD", "5")) * 10000
+
+    def once(key: str) -> bool:
+        if db.execute("SELECT 1 FROM alerts_sent WHERE key=?", (key,)).fetchone():
+            return False
+        db.execute("INSERT INTO alerts_sent VALUES (?, ?)", (key, now))
+        return True
+
+    sent = 0
+    for w in watchlist:
+        kind = w.get("house", "Horde")
+        s = houses.get(kind, {}).get("items", {}).get(int(w["item"]))
+        target = int(float(w.get("below_gold", 0)) * 10000)
+        if s and target and s["low"] <= target and once(f"watch:{kind}:{w['item']}:{now // 86400}"):
+            name = item_names.get(int(w["item"]), f"Item {w['item']}")
+            notify(topic, f"{name} is under your target",
+                   f"{kind}: lowest {money(s['low'])} (target {money(target)}), {s['units']} listed.", site_url)
+            sent += 1
+    for kind, rows in deals.items():
+        for item, low, usual, units, profit, conf, *more in rows[:5]:
+            if profit >= min_profit and conf >= 70 and once(f"deal:{kind}:{item}:{now // 86400}"):
+                name = item_names.get(item, f"Item {item}")
+                why = more[0] if more else "Deal"
+                notify(topic, f"{why}: {name}",
+                       f"{kind}: buy {units} from {money(low)}, sell for {money(usual)}, profit about {money(profit)} "
+                       f"(confidence {conf}).", site_url)
+                sent += 1
+    db.commit()
+    print(f"Alerts sent: {sent}.")
+
+
+# --------------------------------------------------------------------------- phone app data
+def write_app_data(houses: dict, deals: dict, item_names: dict, watchlist: list, region: str):
+    data = {"generated": int(time.time()), "region": region, "houses": {}, "deals": deals,
+            "names": {}, "watchlist": watchlist}
+    used = set()
+    for kind, h in houses.items():
+        items = {}
+        for item, s in h["items"].items():
+            items[item] = [s["low"], s["market"], s["units"], s["avg14"], s["avg3"], s["sold_per_day"],
+                           s["sell_day"], s["buy_day"], s["spark"]]
+            used.add(item)
+        data["houses"][kind] = {"id": h["id"], "snapshot": h["snapshot"], "items": items}
+    data["names"] = {i: n for i, n in item_names.items() if i in used}
+    (OUT / "data.json").write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+
+
+def setup_mode(api, region: str):
+    """No houses chosen yet: list them so the phone app can show which to pick."""
+    houses = pb.list_houses(api)
+    for h in houses:
+        print(f"id {h['id']:>4}  {h['name']:<32} {h['listings']:>7} listings")
+    (OUT / "data.json").write_text(json.dumps({"setup": True, "region": region, "generated": int(time.time()),
+                                               "houseList": houses}), encoding="utf-8")
+    print("Set the HOUSES variable (for example Horde=114) and run the workflow again.")
+
+
+def main():
+    client_id, secret = env("BNET_CLIENT_ID"), env("BNET_CLIENT_SECRET")
+    if not client_id or not secret:
+        sys.exit("Add BNET_CLIENT_ID and BNET_CLIENT_SECRET as repository secrets.")
+    region = env("REGION", "eu").lower()
+    api = pb.Blizzard(client_id, secret, region)
+    copy_site()
+
+    houses_cfg = parse_houses(env("HOUSES"))
+    if not houses_cfg:
+        setup_mode(api, region)
+        return
+
+    restore_db()
+    db = pb.open_db(DB)
+    new_data = pb.fetch_all(api, db, houses_cfg)
+    pb.prune(db, hourly_days=7, keep_days=90)
+    try:
+        pb.fill_recipes(api, db)
+        pb.fill_names(api, db, [i for (i,) in db.execute("SELECT DISTINCT item FROM prev_auctions")], 1500)
+    except Exception as err:                        # lookups help the deal finder but aren't essential
+        print(f"Item lookups skipped: {err}")
+    houses, deals = pb.learn(db, houses_cfg)         # also scores earlier suggestions and logs these
+
+    watchlist = json.loads((ROOT / "watchlist.json").read_text(encoding="utf-8")) if (ROOT / "watchlist.json").exists() else []
+    wanted = [d[0] for rows in deals.values() for d in rows] + [int(w["item"]) for w in watchlist]
+    for h in houses.values():
+        wanted += sorted(h["items"], key=lambda i: -h["items"][i]["units"])
+    pb.fill_names(api, db, wanted, NAME_LOOKUPS_PER_RUN)
+    item_names = pb.names(db)
+
+    pb.write_lua(OUT / "PatternBroker_Data.lua", houses, deals, item_names)
+    write_app_data(houses, deals, item_names, watchlist, region)
+    repo = env("GITHUB_REPOSITORY", "you/pattern-broker")
+    owner, _, name = repo.partition("/")
+    if new_data:
+        send_alerts(db, houses, deals, item_names, watchlist, env("NTFY_TOPIC"), f"https://{owner}.github.io/{name}/")
+    save_db(db)
+
+
+if __name__ == "__main__":
+    main()

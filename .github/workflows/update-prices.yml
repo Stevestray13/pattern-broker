@@ -1,0 +1,70 @@
+# Pattern Broker cloud updater: downloads Blizzard's auction data, keeps the price history on the
+# 'data' branch, and publishes the phone app + the addon's data file to GitHub Pages.
+# Blizzard's hourly snapshot appears at about :21, so it runs twice an hour to be sure to catch it.
+name: Update prices
+
+on:
+  schedule:
+    - cron: "33,53 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write        # save the history to the 'data' branch
+  pages: write           # publish the site
+  id-token: write
+
+concurrency:
+  group: update-prices
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the saved price history
+        run: |
+          if git fetch --depth=1 origin data 2>/dev/null; then
+            git show FETCH_HEAD:history.sqlite.gz > history.sqlite.gz
+            echo "History restored ($(du -h history.sqlite.gz | cut -f1))."
+          else
+            echo "No history yet: starting fresh."
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download prices and update
+        env:
+          BNET_CLIENT_ID: ${{ secrets.BNET_CLIENT_ID }}
+          BNET_CLIENT_SECRET: ${{ secrets.BNET_CLIENT_SECRET }}
+          HOUSES: ${{ vars.HOUSES }}
+          REGION: ${{ vars.REGION }}
+          NTFY_TOPIC: ${{ vars.NTFY_TOPIC }}
+          ALERT_MIN_PROFIT_GOLD: ${{ vars.ALERT_MIN_PROFIT_GOLD }}
+        run: python cloud/cloud_update.py
+
+      - name: Save the price history
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -f history.sqlite.gz ]; then echo "Nothing to save yet."; exit 0; fi
+          mkdir -p /tmp/data && cp history.sqlite.gz /tmp/data/ && cd /tmp/data
+          git init -q && git checkout -q -b data && git add history.sqlite.gz
+          git -c user.name="pattern-broker" -c user.email="pattern-broker@users.noreply.github.com" \
+            commit -q -m "Price history $(date -u '+%Y-%m-%d %H:%M') UTC"
+          # one commit only, replaced every run, so the repository doesn't grow
+          git push -q --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site_out
+
+      - id: deploy
+        uses: actions/deploy-pages@v4

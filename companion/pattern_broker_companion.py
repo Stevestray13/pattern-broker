@@ -1,0 +1,1953 @@
+#!/usr/bin/env python3
+"""Pattern Broker companion: downloads WoW Forever auction data from Blizzard every hour.
+
+It keeps a price history (SQLite) and writes PatternBroker_Data.lua for the addon.
+The same engine runs in the cloud version (cloud/cloud_update.py).
+
+Commands (PC version)
+  python pattern_broker_companion.py houses    list the auction houses and how full they are
+  python pattern_broker_companion.py fetch     download once, update history, write the addon file
+  python pattern_broker_companion.py run       keep running: check for a new snapshot every 10 minutes
+  python pattern_broker_companion.py export    rewrite the addon file from saved history only
+  python pattern_broker_companion.py weekend   how prices change at the weekend, per auction house
+  python pattern_broker_companion.py floors    price floors: big piles of stock, what's above, how soon they go
+  python pattern_broker_companion.py items     look up all items (merchant prices, levels) and recipes now
+  python pattern_broker_companion.py record    the track record: how earlier suggestions turned out
+  python pattern_broker_companion.py learn     replay the saved history for a first track record
+
+Uses only the Python standard library (Python 3.9 or newer).
+Blizzard has not documented the WoW Forever endpoints yet; the paths below are the ones
+the developer community found working since 6 Nov 2026 and may change.
+"""
+from __future__ import annotations
+
+import base64
+import configparser
+import http.client
+import json
+import math
+import os
+import sqlite3
+import statistics
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CONFIG_PATH = HERE / "config.ini"
+TOKEN_URL = "https://oauth.battle.net/token"
+RULESET = 2                     # the ruleset in the path is ignored by the API; the house id decides
+MARKET_SHARE = 0.15             # market price = mean of the cheapest 15% of units
+DAY = 86400
+WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+AH_CUT = 0.05                   # Horde and Alliance auction houses
+AH_CUT_NEUTRAL = 0.15           # Blackwater (goblin towns)
+
+
+# =========================================================================== Blizzard API
+class Blizzard:
+    def __init__(self, client_id: str, client_secret: str, region: str = "eu"):
+        self.client_id, self.client_secret = client_id, client_secret
+        self.region = region.lower()
+        self.host = f"https://{self.region}.api.blizzard.com"
+        self.dynamic = f"dynamic-forever-{self.region}"
+        self.static = f"static-forever-{self.region}"
+        self.locale = "en_GB" if self.region == "eu" else "en_US"
+        self._token, self._token_expires = None, 0.0
+
+    def token(self) -> str:
+        if self._token and time.time() < self._token_expires - 60:
+            return self._token
+        auth = base64.b64encode(f"{self.client_id}:{self.client_secret}".encode()).decode()
+        req = urllib.request.Request(
+            TOKEN_URL, data=b"grant_type=client_credentials",
+            headers={"Authorization": f"Basic {auth}", "Content-Type": "application/x-www-form-urlencoded"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = json.load(resp)
+        self._token = body["access_token"]
+        self._token_expires = time.time() + int(body.get("expires_in", 3600))
+        return self._token
+
+    def get(self, path: str, namespace: str | None = None) -> tuple[dict, str | None]:
+        """Returns (json, Last-Modified header). Missing things come back as ({}, None)."""
+        query = urllib.parse.urlencode({"namespace": namespace or self.dynamic, "locale": self.locale})
+        req = urllib.request.Request(f"{self.host}{path}?{query}",
+                                     headers={"Authorization": f"Bearer {self.token()}"})
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    return json.load(resp), resp.headers.get("Last-Modified")
+            except urllib.error.HTTPError as err:
+                if err.code in (403, 404):
+                    return {}, None
+                if err.code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(10 * (attempt + 1))
+                    continue
+                raise
+        return {}, None
+
+    def houses(self) -> list[dict]:
+        data, _ = self.get(f"/data/wow/ruleset/{RULESET}/auctions/")   # trailing slash required
+        return data.get("auctions", [])
+
+    def house_listings(self, house_id: int) -> tuple[list[dict], int]:
+        """All listings of one house (single items + commodities) and the snapshot time."""
+        items, lm1 = self.get(f"/data/wow/ruleset/{RULESET}/auctions/{house_id}")
+        comms, lm2 = self.get(f"/data/wow/ruleset/{RULESET}/auctions/{house_id}/commodities")
+        singles, stacks = list(items.get("auctions") or []), list(comms.get("auctions") or [])
+        if bool(singles) != bool(stacks):              # half a download would look like a huge sell-off
+            print(f"House {house_id}: incomplete answer from Blizzard, skipped.")
+            return [], int(time.time())
+        listings = singles + stacks
+        stamps = [parsedate_to_datetime(x).timestamp() for x in (lm1, lm2) if x]
+        # with no Last-Modified header, count it as this hour's snapshot so it is stored once
+        snapshot = int(max(stamps)) if stamps else int(time.time()) // 3600 * 3600
+        return listings, snapshot
+
+    def item_info(self, item_id: int) -> tuple[str, int, int, int]:
+        """(name, what a merchant pays for one, what a merchant charges for one, level it's for);
+        "" and 0 when unknown. The level is the level needed to use it, or else its item level (for
+        materials that roughly says which level band of players wants it), at most 60."""
+        data, _ = self.get(f"/data/wow/item/{item_id}", self.static)
+        name = data.get("name")
+        if isinstance(name, dict):                    # some answers give every locale
+            name = name.get(self.locale) or next(iter(name.values()), None)
+        buy_qty = max(1, int(data.get("purchase_quantity") or 1))
+        level = int(data.get("required_level") or 0) or min(60, int(data.get("level") or 0))
+        return (name or "", int(data.get("sell_price") or 0), int(data.get("purchase_price") or 0) // buy_qty,
+                level)
+
+    def item_name(self, item_id: int) -> str:
+        return self.item_info(item_id)[0]
+
+    def recipes(self) -> list[dict]:
+        """Every recipe that makes an item: {id, name, profession, item, qty, reagents: [(item, qty)]}."""
+        jobs = []
+        index, _ = self.get("/data/wow/profession/index", self.static)
+        for prof in index.get("professions") or []:
+            if "DNT" in (prof.get("name") or ""):
+                continue
+            detail, _ = self.get(f"/data/wow/profession/{prof['id']}", self.static)
+            for tier in detail.get("skill_tiers") or []:
+                t, _ = self.get(f"/data/wow/profession/{prof['id']}/skill-tier/{tier['id']}", self.static)
+                for cat in t.get("categories") or []:
+                    jobs += [(r["id"], prof["name"]) for r in cat.get("recipes") or []]
+
+        def one(job):
+            r, _ = self.get(f"/data/wow/recipe/{job[0]}", self.static)
+            made = (r.get("crafted_item") or r.get("alliance_crafted_item") or r.get("horde_crafted_item") or {}).get("id")
+            if not made or not r.get("reagents"):
+                return None                           # enchantments and the like make no item
+            qty = (r.get("crafted_quantity") or {})
+            return {"id": job[0], "name": r.get("name") or "", "profession": job[1], "item": int(made),
+                    "qty": float(qty.get("value") or qty.get("minimum") or 1),
+                    "reagents": [(int(x["reagent"]["id"]), int(x["quantity"])) for x in r["reagents"]]}
+        with ThreadPoolExecutor(8) as pool:
+            return [r for r in pool.map(one, dict.fromkeys(jobs)) if r]
+
+
+# =========================================================================== one snapshot
+def unit_price(a: dict) -> int | None:
+    if a.get("unit_price"):
+        return int(a["unit_price"])
+    if a.get("buyout"):
+        return int(round(a["buyout"] / max(1, a.get("quantity", 1))))
+    return None                     # bid-only auction
+
+
+def variant(a: dict) -> str:
+    """Random-suffix gear ("of the Monkey") shares one item id; bonus_lists tells the versions apart."""
+    return ",".join(str(b) for b in sorted((a.get("item") or {}).get("bonus_lists") or []))
+
+
+def listings_by_item(listings: list[dict]) -> dict[int, list[tuple[int, int]]]:
+    out: dict[int, list[tuple[int, int]]] = {}
+    for a in listings:
+        price, item = unit_price(a), (a.get("item") or {}).get("id")
+        if price and item:
+            out.setdefault(int(item), []).append((price, int(a.get("quantity", 1))))
+    return out
+
+
+def summarise(listings: list[dict]) -> dict[int, dict]:
+    """Per item: lowest unit price, market price, units, listing count."""
+    out = {}
+    for item, rows in listings_by_item(listings).items():
+        rows.sort()
+        total = sum(q for _, q in rows)
+        want = max(1, round(total * MARKET_SHARE))
+        taken = spent = 0
+        for price, qty in rows:
+            take = min(qty, want - taken)
+            if take <= 0:
+                break
+            spent += price * take
+            taken += take
+        out[item] = {"low": rows[0][0], "market": round(spent / taken), "units": total, "listings": len(rows)}
+    return out
+
+
+# Shortest time an auction can still have had to run, in seconds
+MIN_LEFT = {"SHORT": 0, "MEDIUM": 30 * 60, "LONG": 2 * 3600, "VERY_LONG": 12 * 3600}
+
+
+def estimate_sold(prev: dict[int, tuple], listings: list[dict], seconds: float,
+                  values: dict[int, int] | None = None) -> dict[int, int]:
+    """Units that probably sold since the last snapshot, `seconds` ago.
+
+    prev = {auction_id: (item, quantity, time_left, unit price, variant)}. An auction that vanished
+    is NOT counted when
+      * it could simply have run out of time,
+      * a cheaper listing of the same thing is still there (buyers take the cheapest first), or
+      * a matching listing was put up at nearly the same price (cancelled and reposted).
+    What is left is still an estimate: some plain cancellations can't be told from sales.
+    values, if given, gets {item: copper} = what the units that sold were listed at."""
+    def count(item, n, price):
+        sold[item] = sold.get(item, 0) + n
+        if values is not None and price:
+            values[item] = values.get(item, 0) + price * n
+    current = {int(a["id"]): a for a in listings if "id" in a}
+    cheapest_left: dict[tuple, int] = {}
+    for auction_id, (item, _, _, price, var) in prev.items():
+        if price and auction_id in current:
+            key = (item, var)
+            cheapest_left[key] = min(price, cheapest_left.get(key, price))
+    fresh: dict[tuple, list[int]] = {}
+    for auction_id, a in current.items():
+        if auction_id not in prev and a.get("item"):
+            price = unit_price(a)
+            if price:
+                key = (int(a["item"]["id"]), variant(a), int(a.get("quantity", 1)))
+                fresh.setdefault(key, []).append(price)
+
+    sold: dict[int, int] = {}
+    for auction_id, (item, qty, left, price, var) in prev.items():
+        now = current.get(auction_id)
+        if now is not None:
+            gone = qty - int(now.get("quantity", 1))
+            if gone > 0:                                       # part of a commodity stack was bought
+                count(item, gone, price)
+            continue
+        if not price or MIN_LEFT.get(left, 0) < seconds:
+            continue
+        floor = cheapest_left.get((item, var))
+        if floor is not None and price > floor:
+            continue
+        reposts = fresh.get((item, var, qty), [])
+        match = next((p for p in reposts if price * 0.95 <= p <= price), None)
+        if match is not None:
+            reposts.remove(match)
+            continue
+        count(item, qty, price)
+    return sold
+
+
+# =========================================================================== history database
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS snapshots (house INTEGER, ts INTEGER, PRIMARY KEY (house, ts));
+CREATE TABLE IF NOT EXISTS prices (
+  house INTEGER, ts INTEGER, item INTEGER, low INTEGER, market INTEGER,
+  units INTEGER, listings INTEGER, sold INTEGER, PRIMARY KEY (house, ts, item));
+CREATE TABLE IF NOT EXISTS daily (
+  house INTEGER, day INTEGER, item INTEGER, low INTEGER, market INTEGER,
+  units INTEGER, sold INTEGER, PRIMARY KEY (house, day, item));
+CREATE TABLE IF NOT EXISTS prev_auctions (
+  house INTEGER, auction INTEGER, item INTEGER, qty INTEGER, time_left TEXT,
+  PRIMARY KEY (house, auction));
+CREATE TABLE IF NOT EXISTS item_names (item INTEGER PRIMARY KEY, name TEXT, checked INTEGER);
+CREATE TABLE IF NOT EXISTS alerts_sent (key TEXT PRIMARY KEY, ts INTEGER);
+CREATE TABLE IF NOT EXISTS recipes (recipe INTEGER PRIMARY KEY, name TEXT, profession TEXT, item INTEGER, qty REAL);
+CREATE TABLE IF NOT EXISTS reagents (recipe INTEGER, item INTEGER, qty INTEGER, PRIMARY KEY (recipe, item));
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS predictions (
+  id INTEGER PRIMARY KEY, source TEXT, ts INTEGER, due INTEGER, house INTEGER, kind TEXT, item INTEGER,
+  label TEXT, sell_house INTEGER, sell_cut REAL, buy INTEGER, resale INTEGER, units INTEGER, conf INTEGER,
+  status TEXT, reached INTEGER, fraction REAL, hit INTEGER, checked INTEGER);
+CREATE INDEX IF NOT EXISTS predictions_open ON predictions (status, ts);
+CREATE TABLE IF NOT EXISTS trades (
+  who TEXT, id INTEGER, item INTEGER, kind TEXT, label TEXT, ts INTEGER, qty INTEGER, cost INTEGER,
+  sold INTEGER, got INTEGER, lost INTEGER, expected INTEGER, conf INTEGER, closed INTEGER,
+  PRIMARY KEY (who, id));
+CREATE INDEX IF NOT EXISTS prices_item ON prices (house, item, ts);
+"""
+# Columns added after 0.2. snapshots.covered = hours of sales watched up to that snapshot; it is 0 for
+# snapshots saved by older versions and after gaps, whose sales figures are then ignored.
+NEW_COLUMNS = (("snapshots", "covered", "REAL DEFAULT 0"), ("daily", "n", "INTEGER DEFAULT 24"),
+               ("prev_auctions", "price", "INTEGER"), ("prev_auctions", "variant", "TEXT DEFAULT ''"),
+               # 0.7: units newly listed since the last snapshot (NULL = not watched), merchant prices
+               ("prices", "new", "INTEGER"), ("daily", "new", "INTEGER"),
+               ("item_names", "vendor", "INTEGER"), ("item_names", "buy", "INTEGER"), ("item_names", "lvl", "INTEGER"),
+               # 0.9: what the units that sold were listed at, in copper (NULL = not known)
+               ("prices", "sold_value", "INTEGER"), ("daily", "sold_value", "INTEGER"))
+MAX_WATCH_HOURS = 1.6               # two snapshots further apart than this are a gap
+
+
+def open_db(path: Path) -> sqlite3.Connection:
+    db = sqlite3.connect(path, timeout=120)          # wait for another command that is writing
+    db.executescript(SCHEMA)
+    for table, column, kind in NEW_COLUMNS:
+        if column not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+    db.commit()
+    return db
+
+
+def store_snapshot(db, house: int, ts: int, listings: list[dict]) -> bool:
+    if db.execute("SELECT 1 FROM snapshots WHERE house=? AND ts=?", (house, ts)).fetchone():
+        return False                                  # already have this hour
+    last = db.execute("SELECT MAX(ts) FROM snapshots WHERE house=?", (house,)).fetchone()[0]
+    if last and ts < last:
+        return False                                  # an older copy from the API's cache
+    prev = {row[0]: row[1:] for row in db.execute(
+        "SELECT auction, item, qty, time_left, price, variant FROM prev_auctions WHERE house=?", (house,))}
+    seconds = ts - last if last else 0
+    watched = bool(prev) and 0 < seconds <= MAX_WATCH_HOURS * 3600 and any(p[3] for p in prev.values())
+    values: dict[int, int] = {}
+    sold = estimate_sold(prev, listings, seconds, values) if watched else {}
+    new: dict[int, int] = {}                          # units put up since the last snapshot
+    if watched:
+        for a in listings:
+            if "id" in a and a.get("item") and int(a["id"]) not in prev:
+                item = int(a["item"]["id"])
+                new[item] = new.get(item, 0) + int(a.get("quantity", 1))
+    summary = summarise(listings)
+    with db:
+        db.execute("INSERT INTO snapshots (house, ts, covered) VALUES (?, ?, ?)",
+                   (house, ts, seconds / 3600 if watched else 0))
+        db.executemany("INSERT INTO prices (house, ts, item, low, market, units, listings, sold, new, sold_value) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       [(house, ts, item, s["low"], s["market"], s["units"], s["listings"], sold.get(item, 0),
+                         new.get(item, 0) if watched else None, values.get(item, 0) if watched else None)
+                        for item, s in summary.items()])
+        db.execute("DELETE FROM prev_auctions WHERE house=?", (house,))
+        db.executemany("INSERT OR REPLACE INTO prev_auctions (house, auction, item, qty, time_left, price, variant) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                       [(house, int(a["id"]), int(a["item"]["id"]), int(a.get("quantity", 1)), a.get("time_left", ""),
+                         unit_price(a), variant(a)) for a in listings if "id" in a and a.get("item")])
+    return True
+
+
+def prune(db, hourly_days: int, keep_days: int, now: int | None = None):
+    """Fold hourly rows older than hourly_days into one row per day; drop days older than keep_days."""
+    now = now or int(time.time())
+    cut = (now - hourly_days * DAY) // DAY * DAY       # whole days only
+    with db:
+        db.execute("""
+            INSERT OR REPLACE INTO daily (house, day, item, low, market, units, sold, n, new, sold_value)
+            SELECT house, (ts / 86400) * 86400, item, MIN(low), CAST(AVG(market) AS INTEGER),
+                   CAST(AVG(units) AS INTEGER), SUM(sold), COUNT(*), SUM(new), SUM(sold_value)
+            FROM prices WHERE ts < ? GROUP BY house, (ts / 86400), item""", (cut,))
+        db.execute("DELETE FROM prices WHERE ts < ?", (cut,))
+        db.execute("DELETE FROM snapshots WHERE ts < ?", (cut,))
+        db.execute("DELETE FROM daily WHERE day < ?", (now - keep_days * DAY,))
+        db.execute("DELETE FROM alerts_sent WHERE ts < ?", (now - 3 * DAY,))
+
+
+# =========================================================================== patterns
+MIN_DAYS = 3                        # days of prices before an item can be a deal
+MIN_SALES_HOURS = 6                 # hours of watched sales before sales figures are used
+FULL_DAY = 8                        # snapshots needed before a day counts for the weekly pattern
+FLOW_RECENT_HOURS = 6               # watched hours in the last day, and before it, to compare new listings
+FLOW_BEFORE_HOURS = 12
+
+
+def item_stats(hourly: list[tuple], daily: list[tuple], now: int, covered: dict[int, float] | None = None) -> dict:
+    """hourly = [(ts, low, market, units, sold)] oldest first; daily = [(day, low, market, units, sold, n)];
+    covered = {ts: hours of sales watched} for the house's snapshots (see snapshots.covered)."""
+    last = hourly[-1]
+    days: dict[int, list] = {d[0]: [d[2], d[5]] for d in daily}          # day -> [market, snapshots]
+    by_day: dict[int, list] = {}
+    for h in hourly:
+        by_day.setdefault(h[0] // DAY * DAY, []).append(h[2])
+    for day, markets in by_day.items():
+        days[day] = [statistics.mean(markets), len(markets)]
+    first_seen = min([d[0] for d in daily] + [hourly[0][0]])
+    span_days = max(1.0, (now - first_seen) / DAY)
+
+    recent_days = [v[0] for d, v in days.items() if d >= now - 14 * DAY]
+    m3 = [h[2] for h in hourly if h[0] >= now - 3 * DAY]
+    m1 = [h[2] for h in hourly if h[0] > last[0] - DAY]
+    avg14 = round(statistics.median(recent_days)) if recent_days else None
+    avg3 = round(statistics.median(m3)) if m3 else None
+    day1 = round(statistics.median(m1))
+    fair = min(x for x in (avg14, avg3, day1) if x is not None)          # cautious resale price
+
+    # Sales: only intervals that were really watched. Hours nobody watched count as no sales,
+    # so with gaps this is on the low side.
+    watch = {ts: hrs for ts, hrs in (covered or {}).items() if hrs and ts >= now - 7 * DAY}
+    sales_hours = sum(watch.values())
+    sold_per_day = 0.0
+    if sales_hours >= MIN_SALES_HOURS:
+        start = min(ts - hrs * 3600 for ts, hrs in watch.items())
+        sold_per_day = sum(h[4] for h in hourly if h[0] in watch) / max(1.0, (now - start) / DAY)
+
+    earlier = [h[1] for h in hourly[:-1] if h[0] >= now - 14 * DAY]
+    cheap_share = sum(low <= fair * 0.7 for low in earlier) / len(earlier) if earlier else 0.0
+    m14 = [h[2] for h in hourly if h[0] >= now - 14 * DAY]
+    quarts = statistics.quantiles(m14, n=4) if len(m14) >= 4 else [m14[0] if m14 else 0] * 3
+    spread = (quarts[2] - quarts[0]) / quarts[1] if quarts[1] else 1.0
+
+    sell_day = buy_day = None
+    if span_days >= 14:
+        by_wd: dict[int, list] = {}
+        for d, v in days.items():
+            if d >= now - 56 * DAY and v[1] >= FULL_DAY:
+                by_wd.setdefault(datetime.fromtimestamp(d, timezone.utc).weekday(), []).append(v[0])
+        if len(by_wd) == 7 and all(len(v) >= 2 for v in by_wd.values()):
+            avg = {wd: statistics.mean(v) for wd, v in by_wd.items()}
+            hi, lo = max(avg, key=avg.get), min(avg, key=avg.get)
+            if avg[hi] > avg[lo] * 1.05:            # only report a real difference
+                sell_day, buy_day = WEEKDAYS[hi], WEEKDAYS[lo]
+    trend14 = [round(v[0]) for d, v in sorted(days.items()) if d >= now - 14 * DAY]
+
+    # New listings and sales in the last day against the days before, from watched hours only
+    def per_day(rows, idx):
+        got = [(watch[h[0]], h[idx]) for h in rows if len(h) > idx and h[idx] is not None]
+        hrs = sum(w for w, _ in got)
+        return (sum(v for _, v in got) / hrs * 24 if hrs >= 1 else None), hrs
+    watched_rows = [h for h in hourly if h[0] in watch]
+    recent = [h for h in watched_rows if h[0] > last[0] - DAY]
+    before = [h for h in watched_rows if h[0] <= last[0] - DAY]
+    new_all, new_hours = per_day(watched_rows, 5)
+    new_recent, nr_hours = per_day(recent, 5)
+    new_before, nb_hours = per_day(before, 5)
+    sold_recent, sr_hours = per_day(recent, 4)
+    sold_before, sb_hours = per_day(before, 4)
+    flow = None
+    if nr_hours >= FLOW_RECENT_HOURS and nb_hours >= FLOW_BEFORE_HOURS and sr_hours >= FLOW_RECENT_HOURS:
+        flow = {"new_recent": new_recent, "new_before": new_before, "sold_recent": sold_recent,
+                "sold_before": sold_before}
+    units14 = [h[3] for h in hourly if h[0] >= now - 14 * DAY]
+    # What sold, and at what price: (average listed price of the units that sold that hour, units), and the
+    # watched hours where the price was recorded (from 0.9 on), for the volume check on trips
+    sales_prices = [(round(h[6] / h[4]), h[4]) for h in watched_rows if len(h) > 6 and h[6] and h[4]]
+    value_hours = sum(watch[h[0]] for h in watched_rows if len(h) > 6 and h[6] is not None)
+
+    # Price by hour of the day (server time), against each day's own middle price
+    points = [(_day_info(h[0]), h[2]) for h in hourly if h[0] >= now - 14 * DAY]
+    per_day_prices: dict[int, list] = {}
+    for (day, _, _), market in points:
+        per_day_prices.setdefault(day, []).append(market)
+    day_mid = {d: statistics.median(v) for d, v in per_day_prices.items() if len(v) >= 6}
+    by_hour: dict[int, list] = {}
+    for (day, _, hour), market in points:
+        if day_mid.get(day):
+            by_hour.setdefault(hour, []).append(market / day_mid[day])
+    hour_profile = ({h: statistics.median(v) for h, v in by_hour.items() if len(v) >= 3}
+                    if len(day_mid) >= 4 else {})
+    return {
+        "low": last[1], "market": last[2], "units": last[3], "avg14": avg14, "avg3": avg3,
+        "sold_per_day": round(sold_per_day, 1), "sell_day": sell_day, "buy_day": buy_day,
+        "hours": len(hourly), "spark": trend14, "days": len(recent_days), "day1": day1, "fair": fair,
+        "cheap_share": cheap_share, "spread": spread, "sales_hours": sales_hours, "mixed": False,
+        "q3": round(quarts[2]) if quarts[2] else None, "units_usual": statistics.median(units14) if units14 else None,
+        "new_per_day": round(new_all, 1) if new_all is not None and new_hours >= MIN_SALES_HOURS else None,
+        "flow": flow, "hour_profile": hour_profile, "hour_now": _day_info(last[0])[2],
+        "sales_prices": sales_prices, "value_hours": value_hours,
+    }
+
+
+def confidence(s: dict) -> int:
+    """0-100: history (30), how often it sells (25), how steady the price is (30), hours of sales watched (15)."""
+    history = min(s["days"], 14) / 14
+    selling = min(1.0, math.log1p(s["sold_per_day"]) / math.log1p(30))
+    steady = max(0.0, 1 - s["spread"] / 0.5)
+    watched = min(1.0, s["sales_hours"] / 72)
+    return round(30 * history + 25 * selling + 30 * steady + 15 * watched)
+
+
+def find_deals(stats: dict[int, dict], by_item: dict[int, list[tuple[int, int]]], limit=50, cut=AH_CUT) -> list:
+    """Short dips on items that really sell and whose price isn't simply falling.
+    Each deal = [item, lowest, usual, units to buy, expected profit, confidence]."""
+    deals = []
+    for item, s in stats.items():
+        if s["mixed"] or s["days"] < MIN_DAYS or s["hours"] < 24:
+            continue
+        if s["sales_hours"] < MIN_SALES_HOURS or s["sold_per_day"] < 1:
+            continue
+        fair = s["fair"]
+        if s["low"] > fair * 0.7:
+            continue
+        if s["day1"] < s["avg14"] * 0.8:                         # the price is falling, not dipping
+            continue
+        if s["cheap_share"] > 0.25:                              # often this cheap: that is its price
+            continue
+        rows = sorted(by_item.get(item, []))
+        cheap = [(p, q) for p, q in rows if p <= fair * 0.85]
+        units = sum(q for _, q in cheap)
+        if not units or units > max(1, int(s["sold_per_day"] * 2)):
+            continue                                             # more cheap stock than sells in 2 days
+        above = [p for p, _ in rows if p > fair * 0.85]
+        resale = min(fair, above[0]) if above else fair          # you have to match the next listing
+        profit = sum((resale * (1 - cut) - p) * q for p, q in cheap)
+        if profit > 0:
+            deals.append([item, s["low"], resale, units, round(profit), confidence(s)])
+    deals.sort(key=lambda d: d[4] * d[5], reverse=True)
+    return deals[:limit]
+
+
+# =========================================================================== price floors
+# A floor ("wall") is a price where far more units sit than anywhere near it, e.g. 2,944 at 9s 99c with
+# a few dozen cheaper and little above. While it stands the price can't go above it; once it is bought
+# out the price jumps to the next price where real stock sits. Sales per day say how soon that can be.
+FLOOR_BAND = 0.01                   # listings within 1% of each other count as one price
+FLOOR_MIN_UNITS = 50
+FLOOR_MIN_SHARE = 0.25              # of all units listed
+FLOOR_NEAR = 0.20                   # "just above": up to 20% over the floor ...
+FLOOR_MAX_NEAR = 0.5                # ... may hold at most half as much as the floor itself
+FLOOR_NEXT_SHARE = 0.05             # the next price is where 5% of the floor's units sit above it
+FLIP_UNDER = 0.95                   # only units at least 5% under the floor are worth flipping
+FLIP_MAX_DAYS = 2                   # and only as many as sell in 2 days
+ENDING_SOON = ("SHORT", "MEDIUM")   # under 2 hours left
+
+
+def floor_info(rows: list[tuple], s: dict, cut: float = AH_CUT) -> dict | None:
+    """rows = [(unit price, quantity, time_left)] of an item's current listings; s = its item_stats()."""
+    if s.get("mixed") or not rows:
+        return None
+    levels = sorted((p, q, left) for p, q, left in rows if p)
+    total = sum(q for _, q, _ in levels)
+    bands: list[list] = []                                      # [lowest price, highest, units, ending soon]
+    for p, q, left in levels:
+        if not bands or p > bands[-1][0] * (1 + FLOOR_BAND):
+            bands.append([p, p, 0, 0])
+        b = bands[-1]
+        b[1], b[2] = p, b[2] + q
+        if left in ENDING_SOON:
+            b[3] += q
+    i = max(range(len(bands)), key=lambda k: bands[k][2])      # the biggest pile (the cheapest if tied)
+    price, top, units, ending = bands[i]
+    in_front = sum(b[2] for b in bands[:i])
+    above = [(p, q) for p, q, _ in levels if p > top]
+    near_above = sum(q for p, q in above if p <= price * (1 + FLOOR_NEAR))
+    if (units < FLOOR_MIN_UNITS or units < total * FLOOR_MIN_SHARE or in_front > units
+            or near_above > units * FLOOR_MAX_NEAR):
+        return None
+
+    sold = s["sold_per_day"] if s["sales_hours"] >= MIN_SALES_HOURS else 0.0
+    # the next price: the first one above where real stock sits (5% of the floor, at least 10 units)
+    need = max(10, round(units * FLOOR_NEXT_SHARE))
+    thin, nxt = 0, None
+    for p, q in above:
+        if thin + q >= need:
+            nxt = p
+            break
+        thin += q
+    clear_days = (in_front + units) / sold if sold >= 1 else None
+
+    relist = price - 1                                          # one copper under the floor
+    cheap = [(p, q) for p, q, _ in levels if p <= price * FLIP_UNDER]
+    flip_units = sum(q for _, q in cheap)
+    flip = round(sum((relist * (1 - cut) - p) * q for p, q in cheap))
+    settled = s["days"] >= MIN_DAYS and s["hours"] >= 24 and price <= s["fair"] * 1.05   # it sells at the floor
+    if not settled or not sold or not flip_units or flip_units > sold * FLIP_MAX_DAYS or flip <= 0:
+        flip, flip_units = None, None
+    return {"price": price, "units": units, "in_front": in_front, "thin": thin, "next": nxt,
+            "gap": nxt / price - 1 if nxt else None, "clear_days": clear_days, "ending": ending,
+            "flip": flip, "flip_units": flip_units, "share": units / total}
+
+
+def floor_fragile(f: dict) -> bool:
+    """The floor could be gone within a day and the price would then jump at least 15%."""
+    return f["clear_days"] is not None and f["clear_days"] <= 1 and (f["gap"] is None or f["gap"] >= 0.15)
+
+
+# =========================================================================== weekend vs weekdays
+# Each weekend (Saturday and Sunday, EU server time) is compared with the weekdays right around it
+# (Monday to Friday before and after), so a price that is generally rising or falling doesn't look like
+# a weekend effect. Only the same hours of the day are compared, so it doesn't matter which hours the
+# companion was running. The result per item is the median over the weekends seen.
+WEEKEND_MIN_HOURS = 3               # matching hours of the day needed to compare one weekend
+WEEKEND_SALES_HOURS = 6             # watched hours needed on each side to compare sales
+WEEKEND_MIN_UNITS = 20              # thinner markets jump about too much to compare
+WEEKEND_MAX_SPREAD = 0.35           # nor can items whose price swings this much anyway
+
+
+def _last_sunday_1am_utc(year: int, month: int) -> int:
+    d = datetime(year, month, 31, 1, tzinfo=timezone.utc)          # March and October have 31 days
+    return int((d - timedelta(days=(d.weekday() + 1) % 7)).timestamp())
+
+
+def server_time(ts: int) -> time.struct_time:
+    """EU server time: Central European Time, summer time from the last Sunday of March to the last of October."""
+    year = time.gmtime(ts).tm_year
+    summer = _last_sunday_1am_utc(year, 3) <= ts < _last_sunday_1am_utc(year, 10)
+    return time.gmtime(ts + (2 if summer else 1) * 3600)
+
+
+def _day_info(ts: int) -> tuple[int, int, int]:
+    """(day number, weekday Mon=0, hour) in server time."""
+    st = server_time(ts)
+    return datetime(st.tm_year, st.tm_mon, st.tm_mday).toordinal(), st.tm_wday, st.tm_hour
+
+
+def _ratio(a: list[float], b: list[float]) -> float | None:
+    if not a or not b:
+        return None
+    mb = statistics.median(b)
+    return statistics.median(a) / mb if mb else None
+
+
+def weekend_effect(hourly: list[tuple], daily: list[tuple], covered: dict[int, float] | None = None) -> dict | None:
+    """hourly = [(ts, low, market, units, sold)], daily = [(day, low, market, units, sold, n)].
+    Returns how weekend prices, units listed and sales compare with the weekdays around them, or None."""
+    covered = covered or {}
+    weekends: dict[int, list] = {}          # Saturday's day number -> points
+    weekdays: dict[int, list] = {}          # day number -> points
+    for h in hourly:
+        ts, _, market, units, sold = h[:5]
+        day, wd, hour = _day_info(ts)
+        point = (hour, market, units, sold, covered.get(ts, 0.0), h[5] if len(h) > 5 else None)
+        if wd >= 5:
+            weekends.setdefault(day - (wd - 5), []).append(point)
+        else:
+            weekdays.setdefault(day, []).append(point)
+    old_weekends: dict[int, list] = {}      # older weeks, kept only as one row per day
+    old_weekdays: dict[int, float] = {}     # any full weekday: from the daily rows or the hourly ones
+    old_units: dict[int, float] = {}
+    for day, points in weekdays.items():
+        if len(points) >= FULL_DAY:
+            old_weekdays[day] = statistics.mean(p[1] for p in points)
+    for day_ts, _, market, units, _, n in daily:
+        if n < FULL_DAY:
+            continue
+        day, wd, _ = _day_info(day_ts + 12 * 3600)
+        if wd >= 5:
+            old_weekends.setdefault(day - (wd - 5), []).append(market)
+            old_units.setdefault(day - (wd - 5), []).append(units)
+        else:
+            old_weekdays.setdefault(day, market)
+
+    results = []
+    for sat, points in weekends.items():
+        before = [p for d in range(sat - 5, sat) for p in weekdays.get(d, [])]
+        after = [p for d in range(sat + 2, sat + 7) for p in weekdays.get(d, [])]
+        around = before + after
+        by_hour_we: dict[int, list] = {}
+        by_hour_wd: dict[int, list] = {}
+        for p in points:
+            by_hour_we.setdefault(p[0], []).append(p)
+        for p in around:
+            by_hour_wd.setdefault(p[0], []).append(p)
+        hours = sorted(set(by_hour_we) & set(by_hour_wd))
+        if len(hours) < WEEKEND_MIN_HOURS:
+            continue
+        both = (len(set(by_hour_we) & {p[0] for p in before}) >= WEEKEND_MIN_HOURS and
+                len(set(by_hour_we) & {p[0] for p in after}) >= WEEKEND_MIN_HOURS)
+        price = [_ratio([p[1] for p in by_hour_we[h]], [p[1] for p in by_hour_wd[h]]) for h in hours]
+        supply = [_ratio([p[2] for p in by_hour_we[h]], [p[2] for p in by_hour_wd[h]]) for h in hours]
+        price = [r for r in price if r]
+        supply = [r for r in supply if r]
+        if not price:
+            continue
+        sales = None
+        we_watch = [p for h in hours for p in by_hour_we[h] if p[4]]
+        wd_watch = [p for h in hours for p in by_hour_wd[h] if p[4]]
+        we_hours, wd_hours = sum(p[4] for p in we_watch), sum(p[4] for p in wd_watch)
+        if we_hours >= WEEKEND_SALES_HOURS and wd_hours >= WEEKEND_SALES_HOURS:
+            wd_rate = sum(p[3] for p in wd_watch) / wd_hours
+            if wd_rate > 0:
+                sales = (sum(p[3] for p in we_watch) / we_hours) / wd_rate
+        new = None                                           # units newly listed per watched hour
+        we_new = [p for p in we_watch if p[5] is not None]
+        wd_new = [p for p in wd_watch if p[5] is not None]
+        we_nh, wd_nh = sum(p[4] for p in we_new), sum(p[4] for p in wd_new)
+        if we_nh >= WEEKEND_SALES_HOURS and wd_nh >= WEEKEND_SALES_HOURS:
+            wd_rate = sum(p[5] for p in wd_new) / wd_nh
+            if wd_rate > 0:
+                new = (sum(p[5] for p in we_new) / we_nh) / wd_rate
+        results.append({
+            "sat": sat, "price": statistics.median(price), "supply": statistics.median(supply) if supply else None,
+            "sales": sales, "new": new, "hours": len(hours), "full": both,
+            "we_units": statistics.median(p[2] for h in hours for p in by_hour_we[h]),
+            "wd_units": statistics.median(p[2] for h in hours for p in by_hour_wd[h]),
+            "we_price": statistics.median(p[1] for h in hours for p in by_hour_we[h]),
+            "wd_price": statistics.median(p[1] for h in hours for p in by_hour_wd[h]),
+        })
+    for sat, markets in old_weekends.items():
+        around = [old_weekdays[d] for d in list(range(sat - 5, sat)) + list(range(sat + 2, sat + 7)) if d in old_weekdays]
+        full = any(d in old_weekdays for d in range(sat - 5, sat)) and any(d in old_weekdays for d in range(sat + 2, sat + 7))
+        r = _ratio(markets, around) if len(around) >= 2 else None
+        if r:
+            results.append({"sat": sat, "price": r, "supply": None, "sales": None, "new": None, "hours": 24, "full": full,
+                            "we_price": statistics.median(markets), "wd_price": statistics.median(around),
+                            "we_units": statistics.median(old_units[sat]), "wd_units": None})
+    if not results:
+        return None
+    # Weekdays on one side only can't tell a weekend effect from a price that is rising or falling
+    # anyway, so such a weekend is used only while there is nothing better, as an early look.
+    full = [r for r in results if r["full"]]
+    one_sided = not full
+    results = full or results
+
+    def mid(key):
+        values = [r[key] for r in results if r[key] is not None]
+        return statistics.median(values) - 1 if values else None
+    change = mid("price")
+    same_way = all((r["price"] > 1) == (change > 0) for r in results) if change else False
+    latest = max(results, key=lambda r: r["sat"])
+    return {
+        "change": change, "supply": mid("supply"), "sales": mid("sales"), "new": mid("new"),
+        "weekends": len(results), "consistent": len(results) >= 2 and same_way, "one_sided": one_sided,
+        "weekday_price": round(latest["wd_price"]), "weekend_price": round(latest["we_price"]),
+        "units": min(u for u in (latest["we_units"], latest["wd_units"]) if u is not None),
+    }
+
+
+def weekend_usable(s: dict) -> bool:
+    """Only items with enough units listed and a fairly steady price say anything about weekends."""
+    w = s.get("weekend")
+    return bool(w) and not s["mixed"] and w["units"] >= WEEKEND_MIN_UNITS and s["spread"] <= WEEKEND_MAX_SPREAD
+
+
+def weekend_listed(s: dict) -> bool:
+    """Items are only named once a weekend had weekdays on both sides: before that, a price that is simply
+    moving looks just like a weekend effect (the overall figure for the house is still given, marked early)."""
+    return weekend_usable(s) and not s["weekend"]["one_sided"]
+
+
+def weekend_index(stats: dict[int, dict]) -> dict | None:
+    """The whole auction house: the median over the items weekend_usable() accepts."""
+    rows = [s["weekend"] for s in stats.values() if weekend_usable(s)]
+    if not rows:
+        return None
+
+    def mid(key):
+        values = [r[key] for r in rows if r[key] is not None]
+        return statistics.median(values) if values else None
+    return {"change": mid("change"), "supply": mid("supply"), "sales": mid("sales"), "new": mid("new"), "items": len(rows),
+            "weekends": max(r["weekends"] for r in rows), "one_sided": all(r["one_sided"] for r in rows),
+            "up": sum(r["consistent"] and r["change"] >= 0.05 for r in rows),
+            "down": sum(r["consistent"] and r["change"] <= -0.05 for r in rows)}
+
+
+# =========================================================================== the deal finder
+# Every signal below proposes "buy these listings, sell them for this", with the reasons in plain words.
+# Per item the strongest proposal (expected profit x confidence) leads and the others are added as "Also".
+# Facts about the item that aren't a reason to buy on their own (new listings, weekend, hour of day,
+# floor, players levelling) are added as context, and some lower the confidence.
+MAX_DAYS_TO_SELL = 2                # never buy more than about 2 days of sales
+MIN_DEAL_PROFIT = 50                # copper
+DEALS_PER_HOUSE = 60
+CRAFTS_PER_HOUSE = 300
+PROFESSION_IDS = {"Tailoring": 197, "Cooking": 185, "Leatherworking": 165, "Skinning": 393, "Enchanting": 333,
+                  "Mining": 186, "Blacksmithing": 164, "Engineering": 202, "Fishing": 356, "Alchemy": 171,
+                  "Herbalism": 182, "First Aid": 129}
+# Crafting materials sold by trade-goods merchants: their merchant price counts if it beats the auction house
+VENDOR_REAGENTS = {
+    "Coarse Thread", "Fine Thread", "Silken Thread", "Heavy Silken Thread", "Rune Thread", "Empty Vial",
+    "Leaded Vial", "Crystal Vial", "Imbued Vial", "Weak Flux", "Strong Flux", "Salt", "Mild Spices", "Hot Spices",
+    "Soothing Spices", "Refreshing Spring Water", "Ice Cold Milk", "Bleach", "Red Dye", "Blue Dye", "Green Dye",
+    "Black Dye", "Gray Dye", "Yellow Dye", "Purple Dye", "Orange Dye", "Pink Dye", "Simple Wood", "Star Wood",
+    "Coal", "Fishing Line", "Nightcrawlers", "Shiny Bauble", "Copper Rod", "Wooden Stock", "Heavy Stock",
+    "Heavy Leather Ball", "Simple Flour", "Holy Spice", "Rune of Teleportation", "Gyrochronatom"}
+LEVEL_BAND = 10
+
+
+def take(rows: list[tuple[int, int]], max_price: float, limit: int) -> list[tuple[int, int]]:
+    """The cheapest listings up to max_price, at most `limit` units."""
+    out, n = [], 0
+    for p, q in sorted(rows):
+        if p > max_price or n >= limit:
+            break
+        out.append((p, min(q, limit - n)))
+        n += out[-1][1]
+    return out
+
+
+def lots_profit(lots, resale: float, cut: float) -> int:
+    return round(sum((resale * (1 - cut) - p) * q for p, q in lots))
+
+
+def money_pct(v: float) -> str:
+    return f"{v * 100:+.0f}%"
+
+
+def band_label(band: int) -> str:
+    return f"{band * LEVEL_BAND + 1}-{(band + 1) * LEVEL_BAND}"
+
+
+def level_demand(hourly: dict[int, list], covered: dict[int, float], levels: dict[int, int], now: int) -> dict | None:
+    """Players levelling up: each level band's share of all sales in the last 3 days against the 11 days
+    before. Blizzard publishes no player counts, so the auction house's own sales are the measure."""
+    watch = {ts: hrs for ts, hrs in covered.items() if hrs}
+    cut = now - 3 * DAY
+    hrs_recent = sum(h for ts, h in watch.items() if ts > cut)
+    hrs_before = sum(h for ts, h in watch.items() if now - 14 * DAY < ts <= cut)
+    if hrs_recent < 12 or hrs_before < 24:
+        return None
+    sold: dict[int, list] = {}
+    for item, rows in hourly.items():
+        lvl = levels.get(item) or 0
+        if lvl < 1:
+            continue
+        band = (min(lvl, 60) - 1) // LEVEL_BAND
+        for h in rows:
+            if h[0] in watch and h[4]:
+                sold.setdefault(band, [0, 0])[0 if h[0] > cut else 1] += h[4]
+    total_r = sum(v[0] for v in sold.values())
+    total_b = sum(v[1] for v in sold.values())
+    if not total_r or not total_b:
+        return None
+    bands = {}
+    for band, (r, b) in sorted(sold.items()):
+        share_r, share_b = r / total_r, b / total_b
+        if share_b > 0.01:
+            bands[band] = {"recent": share_r, "before": share_b, "growth": share_r / share_b - 1}
+    return {"bands": bands, "activity": (total_r / hrs_recent) / (total_b / hrs_before) - 1,
+            "hours": (hrs_recent, hrs_before)}
+
+
+def steady_market(s: dict) -> bool:
+    """Deep and steady enough that a single listing doesn't swing the figures."""
+    return (s.get("units_usual") or 0) >= WEEKEND_MIN_UNITS and s["spread"] <= WEEKEND_MAX_SPREAD
+
+
+def per_day(v: float) -> str:
+    return f"{v:.0f}" if v >= 10 else f"{v:.1f}"
+
+
+def context(s: dict, levels: dict | None, lvl: int, skip: str = "") -> tuple[list[str], float]:
+    """Facts about one item worth knowing before buying, and a confidence factor (1 = no change)."""
+    notes, factor = [], 1.0
+    if s["sales_hours"] >= MIN_SALES_HOURS:
+        notes.append(f"Sells about {per_day(s['sold_per_day'])} a day (estimate from {s['sales_hours']:.0f} watched hours).")
+    if s.get("units_usual") and skip != "stock":
+        notes.append(f"{s['units']} listed now; usually about {s['units_usual']:.0f}.")
+    f = s.get("flow")
+    if f and f["new_before"]:
+        change = f["new_recent"] / f["new_before"] - 1
+        notes.append(f"New listings: about {f['new_recent']:.0f} a day in the last day against {f['new_before']:.0f} "
+                     f"a day before ({money_pct(change)}); sales {f['sold_recent']:.0f} against {f['sold_before']:.0f} a day.")
+        if change >= 0.5:
+            notes.append("Warning: more stock is arriving than usual, so the price may fall.")
+            factor *= 0.85
+    if s["avg3"] and s["avg14"]:
+        t = s["avg3"] / s["avg14"] - 1
+        if abs(t) >= 0.05:
+            notes.append(f"Price over the last 3 days is {money_pct(t)} against the last 14.")
+    fl = s.get("floor")
+    if fl and skip != "floor":
+        nxt = f"next real stock at {gold(fl['next'])} ({money_pct(fl['gap'])})" if fl["next"] else "almost nothing above"
+        notes.append(f"Floor: {fl['units']} listed at {gold(fl['price'])}, {nxt}"
+                     + (f"; sales clear it in about {clears(fl['clear_days'])}." if fl["clear_days"] else "."))
+    w = s.get("weekend")
+    if weekend_listed(s) and skip != "weekend":
+        how = "every weekend" if w["consistent"] else f"{w['weekends']} weekend(s) seen"
+        extra = f", new listings {money_pct(w['new'])}" if w.get("new") is not None else ""
+        notes.append(f"At the weekend the price is usually {money_pct(w['change'])} ({how}){extra}.")
+    hp = s.get("hour_profile") or {}
+    if len(hp) >= 6 and skip != "hour" and steady_market(s):
+        lo, hi = min(hp, key=hp.get), max(hp, key=hp.get)
+        if hp[hi] / hp[lo] >= 1.08:
+            notes.append(f"Cheapest around {lo:02d}:00 and dearest around {hi:02d}:00 server time "
+                         f"({money_pct(hp[hi] / hp[lo] - 1)}).")
+    if levels and lvl and skip != "level":
+        g = levels["bands"].get((min(lvl, 60) - 1) // LEVEL_BAND)
+        if g and abs(g["growth"]) >= 0.15:
+            notes.append(f"Items for levels {band_label((min(lvl, 60) - 1) // LEVEL_BAND)} made {g['recent']:.0%} of "
+                         f"sales in the last 3 days against {g['before']:.0%} before: demand is "
+                         f"{'rising as players level up' if g['growth'] > 0 else 'moving to other levels'}.")
+    return notes, factor
+
+
+QUICK_FLIP_HOURS = 12               # a trip whose units sell within this long at the other house
+PRICE_SALES_HOURS = 12              # watched hours with sale prices needed before they are used
+
+
+def trip_volume(o: dict, price: float, book: list[tuple[int, int]]) -> dict:
+    """How well an item sells at the other house at `price`: units a day sold at that price or above (from
+    the listed price of what sold, recorded from 0.9 on; until enough hours have it, all sales), units listed
+    there at or under that price (they sell before yours), and whether sales held up in the last day."""
+    total = o["sold_per_day"]
+    known = o.get("value_hours", 0) >= PRICE_SALES_HOURS
+    if known:
+        at = sum(u for p, u in o.get("sales_prices") or [] if p >= price * 0.98)
+        per_day_at = at / max(1.0, o["value_hours"]) * 24
+    else:
+        per_day_at = total
+    ahead = sum(q for p, q in book if p <= price * 1.01)
+    f = o.get("flow")
+    steady = not f or not f["sold_before"] or f["sold_recent"] >= f["sold_before"] * 0.7
+    trend = (f" ({per_day(f['sold_recent'])} a day in the last day, {per_day(f['sold_before'])} before)"
+             if f and f["sold_before"] else "")
+    if known:
+        text = (f"Volume there: about {per_day(total)} sold a day{trend}; {per_day(per_day_at)} a day at "
+                f"{gold(round(price))} or more. {o['units']} listed there now, {ahead} of them at or under that price.")
+    else:
+        text = (f"Volume there: about {per_day(total)} sold a day{trend}. {o['units']} listed there now, {ahead} of "
+                f"them at or under {gold(round(price))}. (Sale prices are recorded from now on, so soon this will "
+                f"also say how many sold at your price.)")
+    return {"per_day": per_day_at, "ahead": ahead, "steady": steady, "known": known, "text": text}
+
+
+def candidates(item: int, s: dict, rows: list[tuple[int, int]], cut: float, kind: str, others: dict,
+               vendor: tuple[int, int] | None, levels: dict | None, lvl: int, weekday: int, dip: list | None) -> list[dict]:
+    """Every reason to buy this item now: [{label, low, resale, units, profit, conf, reasons, skip}]."""
+    out = []
+    settled = not s["mixed"] and s["days"] >= MIN_DAYS and s["hours"] >= 24
+    sold = s["sold_per_day"] if s["sales_hours"] >= MIN_SALES_HOURS else 0.0
+    limit = max(1, int(sold * MAX_DAYS_TO_SELL))
+    conf = confidence(s)
+
+    def add(label, lots, resale, factor, reasons, skip="", c=None, no_cut=False):
+        profit = lots_profit(lots, resale, 0 if no_cut else cut)
+        if lots and profit >= MIN_DEAL_PROFIT:
+            out.append({"label": label, "low": lots[0][0], "resale": round(resale), "units": sum(q for _, q in lots),
+                        "profit": profit, "conf": max(1, min(99, round((c if c is not None else conf) * factor))),
+                        "reasons": reasons, "skip": skip})
+
+    if dip:                                                          # the 0.4 rule: a short dip
+        _, low, resale, units, profit, _ = dip
+        lots = take(rows, s["fair"] * 0.85, units)
+        add("Dip", lots, resale, 1.0,
+            [f"Dip: {1 - low / s['fair']:.0%} under its usual {gold(s['fair'])} ({s['days']} days of prices), "
+             f"and the price isn't simply falling. It was this cheap only {s['cheap_share']:.0%} of the time.",
+             f"Sell for {gold(resale)}: the usual price, but no higher than the next listing."])
+
+    if vendor and vendor[0] > 0:                                     # a merchant pays more than the asking price
+        lots = [(p, q) for p, q in sorted(rows) if p < vendor[0] * 0.98]
+        add("Vendor", lots, vendor[0], 1.0,
+            [f"A merchant pays {gold(vendor[0])} each, more than the {gold(rows[0][0]) if rows else '?'} asked. "
+             f"Buy and sell to any merchant: no auction, no waiting, no risk."], c=95, no_cut=True)
+
+    for other, (ostats, ocut, *obook) in others.items():             # cheaper here than at the other house
+        o = ostats.get(item)
+        if not o or o["mixed"] or s["mixed"] or o["days"] < MIN_DAYS or o["sales_hours"] < MIN_SALES_HOURS \
+                or o["sold_per_day"] < 1:
+            continue
+        resale = min(o["fair"], o["low"])
+        vol = trip_volume(o, resale, (obook[0] if obook else {}).get(item, []))
+        if vol["per_day"] < 1:
+            continue                                     # it doesn't sell there at that price
+        # at most 1 day of its sales there at your price, and half of what is listed there: others sell too
+        lots = take(rows, resale * (1 - ocut) * 0.85, max(1, int(min(vol["per_day"], o["units"] / 2))))
+        profit = lots_profit(lots, resale, ocut)
+        if lots and profit >= MIN_DEAL_PROFIT:
+            units = sum(q for _, q in lots)
+            hours = (vol["ahead"] + units) / vol["per_day"] * 24
+            quick = hours <= QUICK_FLIP_HOURS and vol["steady"]
+            factor = 0.9 * (1.1 if quick else 0.75 if hours > 24 * MAX_DAYS_TO_SELL else 1.0)
+            if not vol["steady"]:
+                factor *= 0.8
+            reasons = [f"At {other} it sells for about {gold(resale)} (lowest there now {gold(o['low'])}, "
+                       f"usual {gold(o['fair'])}). After {other}'s {ocut:.0%} cut you keep "
+                       f"{gold(round(resale * (1 - ocut)))} each.",
+                       vol["text"],
+                       (f"Quick flip: your {units} would sell in about {hours:.0f} hours there." if quick else
+                        f"Your {units} would take about {clears(hours / 24)} to sell there at today's rate."),
+                       f"Buy here, take them to {other} and list them there."]
+            if not vol["steady"]:
+                reasons.append(f"Warning: sales at {other} have slowed in the last day.")
+            out.append({"label": f"Sell at {other}", "low": lots[0][0], "resale": round(resale), "units": units,
+                        "profit": profit, "conf": round(confidence(o) * factor), "reasons": reasons, "skip": "",
+                        "quick": quick})
+
+    fl = s.get("floor")
+    if fl and fl["flip"]:                                            # buy what's under the floor, relist at it
+        lots = take(rows, fl["price"] * FLIP_UNDER, fl["flip_units"])
+        add("Floor flip", lots, fl["price"] - 1, 0.85,
+            [f"Floor: {fl['units']} listed at {gold(fl['price'])}, the usual price. {fl['flip_units']} are listed at "
+             f"least 5% under it: buy them and relist at {gold(fl['price'] - 1)}, just under the floor, where yours "
+             f"sell first (about {fl['flip_units'] / sold * 24:.0f} hours of sales)." if sold else ""], skip="floor")
+    if (fl and settled and sold and fl["next"] and fl["clear_days"] is not None and fl["clear_days"] <= MAX_DAYS_TO_SELL
+            and fl["gap"] >= 0.25 and fl["next"] <= s["fair"] * 1.3):
+        lots = take(rows, fl["price"] * (1 + FLOOR_BAND), fl["in_front"] + fl["units"])
+        add("Buy the floor", lots, fl["next"] - 1, 0.6,
+            [f"Floor: {fl['units']} at {gold(fl['price'])} with only {fl['thin']} more before {gold(fl['next'])} "
+             f"({money_pct(fl['gap'])}). Buying the floor and everything cheaper costs "
+             f"{gold(sum(p * q for p, q in lots))}; relisted at {gold(fl['next'] - 1)} it sells in about "
+             f"{clears(fl['clear_days'])} at today's rate.",
+             "Risk: other sellers may list at the new price, or under it."], skip="floor")
+
+    f = s.get("flow")
+    target = s.get("q3")
+    if target:
+        target = min(target, round(s["fair"] * 1.5))
+    # the slower signals need a market deep and steady enough that one listing doesn't swing it
+    steady = settled and steady_market(s)
+    normal_price = s["fair"] * 0.85 <= s["low"] <= s["fair"] * 1.02
+    if steady and sold >= 1 and target and target > s["fair"] * 1.08 and normal_price:
+        reasons = []
+        if f and f["new_before"] and f["new_recent"] <= f["new_before"] * 0.6 and f["sold_recent"] >= f["sold_before"] * 0.8:
+            reasons.append(f"Fewer new listings: about {f['new_recent']:.0f} a day in the last day against "
+                           f"{f['new_before']:.0f} before, while sales held up ({f['sold_recent']:.0f} against "
+                           f"{f['sold_before']:.0f} a day). With the same demand and less stock the price usually rises.")
+        if s.get("units_usual") and s["units"] <= s["units_usual"] * 0.5 and (not f or f["sold_recent"] >= f["sold_before"] * 0.8):
+            reasons.append(f"Stock is low: {s['units']} listed against usually {s['units_usual']:.0f}.")
+        if reasons:
+            reasons.append(f"Its price is still normal ({gold(s['low'])}). Sell for {gold(target)}: the top of its "
+                           f"usual range in the last 14 days. This waits for the rise, so it is less certain.")
+            add("Supply falling", take(rows, target * (1 - cut) * 0.9, limit), target, 0.65, reasons, skip="stock")
+
+    hp = s.get("hour_profile") or {}
+    now_r = hp.get(s.get("hour_now"))
+    if steady and sold >= 1 and len(hp) >= 6 and now_r and now_r <= 0.93:
+        dear = max(hp, key=hp.get)
+        if hp[dear] >= 1.04:
+            resale = min(s["q3"] or s["fair"], round(s["day1"] * hp[dear]), round(s["fair"] * 1.2))
+            add("Time of day", take(rows, resale * (1 - cut) * 0.9, max(1, int(sold))), resale, 0.7,
+                [f"It is usually {1 - now_r:.0%} cheaper at this hour ({s['hour_now']:02d}:00 server time) and "
+                 f"{money_pct(hp[dear] - 1)} around {dear:02d}:00. Buy now, list it for {gold(resale)} later today."],
+                skip="hour")
+
+    w = s.get("weekend")
+    if settled and sold >= 1 and weekend_listed(s) and w["change"] >= 0.08 and weekday <= 3:
+        resale = w["weekend_price"]
+        add("Weekend rise", take(rows, resale * (1 - cut) * 0.9, limit), resale, 0.75 if w["consistent"] else 0.55,
+            [f"At the weekend it is usually {money_pct(w['change'])} dearer "
+             f"({'every weekend' if w['consistent'] else str(w['weekends']) + ' weekend(s) seen'}); about "
+             f"{gold(resale)} last weekend. Buy on a weekday, sell on Saturday or Sunday."], skip="weekend")
+
+    if steady and levels and lvl and f and target and target > s["fair"] * 1.08 and normal_price:
+        g = levels["bands"].get((min(lvl, 60) - 1) // LEVEL_BAND)
+        if g and g["growth"] >= 0.15 and f["sold_before"] and f["sold_recent"] >= f["sold_before"] * 1.1:
+            add("Levelling demand", take(rows, target * (1 - cut) * 0.9, limit), target, 0.55,
+                [f"More players are reaching levels {band_label((min(lvl, 60) - 1) // LEVEL_BAND)}: those items made "
+                 f"{g['recent']:.0%} of all sales in the last 3 days against {g['before']:.0%} before, and this one "
+                 f"sells {f['sold_recent'] / f['sold_before'] - 1:+.0%} faster. Buy at today's normal price, sell for "
+                 f"{gold(target)} as demand grows."], skip="level")
+    return out
+
+
+def choose(item: int, cands: list[dict], s: dict, levels, lvl) -> list | None:
+    """The strongest proposal, with the others and the context added to its reasons."""
+    if not cands:
+        return None
+    cands.sort(key=lambda c: c["profit"] * c["conf"], reverse=True)
+    best = cands[0]
+    notes, factor = context(s, levels, lvl, best["skip"])
+    reasons = [r for r in best["reasons"] if r]
+    if best.get("learn"):
+        reasons.append(best["learn"])
+    reasons += [f"Also: {c['label'].lower()} (about {gold(c['profit'])})." for c in cands[1:]]
+    reasons += notes
+    why = best["label"] + (" (quick)" if best.get("quick") else "") + (f" +{len(cands) - 1}" if len(cands) > 1 else "")
+    conf = max(1, round(best["conf"] * factor))
+    best["raw_shown"] = max(1, round(best.get("raw", best["conf"]) * factor))     # before the track record
+    return [item, best["low"], best["resale"], best["units"], best["profit"], conf, why, reasons]
+
+
+def find_crafts(stats: dict, recipes: list[dict], vendor: dict, item_names: dict, cut: float,
+                levels, item_levels) -> list:
+    """Recipes whose materials, bought now, cost clearly less than the item sells for.
+    Each = [item, recipe name, profession id, cost per item, resale, units, profit, conf, why, reasons]."""
+    best: dict[int, list] = {}
+    for r in recipes:
+        s = stats.get(r["item"])
+        if not s or s["mixed"] or s["days"] < MIN_DAYS or s["sales_hours"] < MIN_SALES_HOURS or s["sold_per_day"] < 1:
+            continue
+        cost, parts, crafts = 0.0, [], max(1, int(s["sold_per_day"] * MAX_DAYS_TO_SELL / r["qty"]))
+        for item, qty in r["reagents"]:
+            rs, v = stats.get(item), vendor.get(item)
+            price, where = (rs["market"], "auction house") if rs else (None, "")
+            if v and v[1] and item_names.get(item) in VENDOR_REAGENTS and (price is None or v[1] < price):
+                price, where = v[1], "merchant"
+            if price is None:
+                break
+            if where == "auction house":
+                crafts = min(crafts, rs["units"] // qty)
+            cost += price * qty
+            parts.append(f"{qty} x {item_names.get(item) or f'item {item}'} ({gold(price)}, {where})")
+        else:
+            if crafts < 1:
+                continue
+            per = cost / r["qty"]
+            resale = min(s["fair"], s["low"])
+            gain = resale * (1 - cut) - per
+            if gain <= 0 or gain < per * 0.10:
+                continue
+            units = max(1, round(crafts * r["qty"]))
+            profit = round(gain * units)
+            if profit < MIN_DEAL_PROFIT:
+                continue
+            notes, factor = context(s, levels, item_levels.get(r["item"]) or 0)
+            reasons = [f"Craft it ({r['profession']}: {r['name']}). Materials: " + ", ".join(parts)
+                       + f" = {gold(round(per))} per item.",
+                       f"It sells for about {gold(resale)} (usual {gold(s['fair'])}); after the {cut:.0%} cut you keep "
+                       f"{gold(round(resale * (1 - cut)))}, so about {gold(round(gain))} profit each. Make up to "
+                       f"{units}: about {MAX_DAYS_TO_SELL} days of sales."] + notes
+            row = [r["item"], r["name"], PROFESSION_IDS.get(r["profession"]), round(per), round(resale), units,
+                   profit, max(1, round(confidence(s) * factor)), "Craft", reasons]
+            if r["item"] not in best or row[6] > best[r["item"]][6]:
+                best[r["item"]] = row
+    rows = sorted(best.values(), key=lambda c: c[6] * c[7], reverse=True)
+    return rows[:CRAFTS_PER_HOUSE]
+
+
+def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: bool = False) -> tuple[dict, dict]:
+    """Stats for every item in each house's newest snapshot, plus deals. Returns (houses, deals).
+    replay=True rebuilds the deals as they would have been at `now` from the history alone (see replay())."""
+    now = now or int(time.time())
+    record = None if replay else track_record(db, now)
+    out_houses, out_deals = {}, {}
+    item_levels = {i: l for i, l in db.execute("SELECT item, lvl FROM item_names WHERE lvl > 0")}
+    for kind, house_id in houses:
+        snap = db.execute("SELECT MAX(ts) FROM snapshots WHERE house=? AND ts<=?", (house_id, now)).fetchone()[0]
+        if not snap:
+            continue
+        covered = dict(db.execute("SELECT ts, covered FROM snapshots WHERE house=? AND ts<=?", (house_id, now)))
+        hourly: dict[int, list] = {}
+        for item, ts, low, market, units, sold, new, value in db.execute(
+                "SELECT item, ts, low, market, units, sold, new, sold_value FROM prices WHERE house=? AND ts<=? "
+                "ORDER BY ts", (house_id, now)):
+            hourly.setdefault(item, []).append((ts, low, market, units, sold, new, value))
+        daily: dict[int, list] = {}
+        for item, day, low, market, units, sold, n in db.execute(
+                "SELECT item, day, low, market, units, sold, n FROM daily WHERE house=? AND day<=? ORDER BY day",
+                (house_id, now)):
+            daily.setdefault(item, []).append((day, low, market, units, sold, n))
+        stats = {item: item_stats(rows, daily.get(item, []), now, covered)
+                 for item, rows in hourly.items() if rows[-1][0] == snap}
+        by_item: dict[int, list[tuple[int, int]]] = {}
+        book: dict[int, list[tuple]] = {}
+        for item, qty, price, var, left in db.execute(
+                "SELECT item, qty, price, variant, time_left FROM prev_auctions WHERE house=?", (house_id,)):
+            if var and item in stats:
+                stats[item]["mixed"] = True          # random-suffix gear: one id, several different items
+            if price and not replay:
+                by_item.setdefault(item, []).append((price, qty))
+                book.setdefault(item, []).append((price, qty, left))
+        if replay:              # past listings aren't kept: only the lowest price and the units (no floors)
+            by_item = {i: [(s["low"], s["units"])] for i, s in stats.items() if s["low"]}
+        cut = AH_CUT_NEUTRAL if kind == "Blackwater" else AH_CUT
+        for item, rows in hourly.items():
+            if item in stats:
+                stats[item]["weekend"] = weekend_effect(rows, daily.get(item, []), covered)
+                stats[item]["floor"] = floor_info(book.get(item, []), stats[item], cut)
+        out_houses[kind] = {"id": house_id, "snapshot": snap, "items": stats, "weekend": weekend_index(stats),
+                            "levels": level_demand(hourly, covered, item_levels, now), "cut": cut,
+                            "by_item": by_item}
+
+    # Second pass: every house's deals, now that the others can be compared
+    vendor = vendor_prices(db)
+    item_names = names(db)
+    recipes = load_recipes(db)
+    weekday = _day_info(now)[1]
+    for kind, h in out_houses.items():
+        stats, cut, by_item, levels = h["items"], h["cut"], h["by_item"], h["levels"]
+        others = {k: (o["items"], o["cut"], o["by_item"]) for k, o in out_houses.items() if k != kind}
+        dips = {d[0]: d for d in find_deals(stats, by_item, limit=10 ** 6, cut=cut)}
+        rows, meta = [], {}
+        for item, s in stats.items():
+            lvl = item_levels.get(item) or 0
+            c = candidates(item, s, by_item.get(item, []), cut, kind, others, vendor.get(item), levels, lvl,
+                           weekday, dips.get(item))
+            for x in c:                                  # what earlier suggestions like it turned into
+                x["raw"] = x["conf"]
+                x["conf"], x["learn"] = apply_record(record, x["label"], kind, item, x["conf"])
+            row = choose(item, c, s, levels, lvl)
+            if row:
+                rows.append(row)
+                meta[item] = (c[0]["label"], c[0]["raw_shown"])
+        rows.sort(key=lambda d: d[4] * d[5], reverse=True)
+        out_deals[kind] = rows[:DEALS_PER_HOUSE]
+        h["crafts"] = find_crafts(stats, recipes, vendor, item_names, cut, levels, item_levels)
+        raw_crafts = {}
+        for row in h["crafts"]:
+            raw_crafts[row[0]] = row[7]
+            row[7], note = apply_record(record, "Craft", kind, row[0], row[7])
+            if note:
+                row[9].insert(2, note)
+        # everything suggested is written down, so it can be checked later (see check_outcomes)
+        h["log"] = [(meta[r[0]][0], r[0], r[1], r[2], r[3], meta[r[0]][1]) for r in rows[:LOG_PER_HOUSE]]
+        h["log"] += [("Craft", r[0], r[3], r[4], r[5], raw_crafts[r[0]]) for r in h["crafts"]]
+        h["record"] = record_summary(record, kind)
+    for h in out_houses.values():
+        h.pop("by_item", None)
+    return out_houses, out_deals
+
+
+# =========================================================================== learning from results
+# Every suggestion is written down (predictions table). Once its time is up, or as soon as the price got
+# there, the history shows what really happened: did the lowest price at the house where it would be sold
+# reach the resale price, with sales going on? Each kind of reason (per auction house, and per item) builds
+# a track record, and new suggestions' confidence is scaled to match it: reasons that work rise, ones that
+# don't sink. Early results are blended with the app's own estimate, and recent results count more.
+LOG_PER_HOUSE = 500
+LEARN_BLEND = 8                     # results needed before the track record outweighs the app's own estimate
+ITEM_BLEND = 3
+LEARN_MIN, LEARN_MAX = 0.3, 2.5     # limits on how far the record moves a confidence
+LEARN_HALF_LIFE = 14 * DAY          # a result 2 weeks old counts half
+REPLAY_WEIGHT = 0.5                 # results from replaying the history count half: past listings aren't known
+REPLAY_STEP = 6 * 3600
+HIT_SHARE = 0.98                    # within 2% of the resale price counts as reaching it
+HORIZON_DAYS = {"Time of day": 1, "Supply falling": 3, "Levelling demand": 4}
+
+
+def horizon(label: str, ts: int) -> int:
+    """Seconds a suggestion has to come true."""
+    if label == "Weekend rise":                      # until Sunday night, server time
+        _, wd, hour = _day_info(ts)
+        return max(DAY, (7 - wd) * DAY - hour * 3600)
+    return HORIZON_DAYS.get(label, MAX_DAYS_TO_SELL) * DAY
+
+
+def log_predictions(db, houses: dict, source: str = "live"):
+    """Write down this hour's suggestions; one open suggestion per item, reason and house at a time."""
+    ids = {k: (h["id"], h["cut"]) for k, h in houses.items()}
+    open_now = {(h, i, l) for h, i, l in db.execute(
+        "SELECT house, item, label FROM predictions WHERE status='open' AND source=?", (source,))}
+    new = []
+    for kind, h in houses.items():
+        ts = h["snapshot"]
+        for label, item, buy, resale, units, conf in h.get("log") or []:
+            if label == "Vendor" or (h["id"], item, label) in open_now or not buy or resale <= buy:
+                continue                             # a merchant sale is certain: nothing to learn
+            other = label[8:] if label.startswith("Sell at ") else kind
+            sell_house, sell_cut = ids.get(other, ids[kind])
+            new.append((source, ts, ts + horizon(label, ts), h["id"], kind, item, label, sell_house, sell_cut,
+                        buy, resale, units, conf, "open"))
+    with db:
+        db.executemany("INSERT INTO predictions (source, ts, due, house, kind, item, label, sell_house, sell_cut, "
+                       "buy, resale, units, conf, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", new)
+    return len(new)
+
+
+def check_outcomes(db, now: int | None = None, source: str | None = None) -> int:
+    """Score the suggestions whose time is up, or that already came true. Returns how many were scored."""
+    now = now or int(time.time())
+    pending = db.execute("SELECT id, ts, due, house, sell_house, sell_cut, item, buy, resale, label, units "
+                         "FROM predictions WHERE status='open' AND ts <= ? AND source = COALESCE(?, source)",
+                         (now - 1800, source)).fetchall()
+    snaps: dict[int, list] = {}
+    done = []
+    for pid, ts, due, house, sell_house, cut, item, buy, resale, label, units in pending:
+        # Scored only when its time is up, hit or miss: scoring early hits first would make the record
+        # look better than it is until the misses come in.
+        if now < due:
+            continue
+        rows = db.execute("SELECT low, sold FROM prices WHERE house=? AND item=? AND ts>? AND ts<=?",
+                          (sell_house, item, ts, due)).fetchall()
+        sold = sum(s or 0 for _, s in rows)
+        # After a dip or under a floor, the cheap listings it said to buy may still be there (nobody bought
+        # them): those hours say nothing about the price after buying them, so they are left out.
+        skip_cheap = label in ("Dip", "Floor flip", "Buy the floor") and sell_house == house
+        seen = [(low, s or 0) for low, s in rows if low and not (skip_cheap and low <= buy * 1.02)]
+        # Came true = the lowest price stayed at the resale price or above for at least two snapshots, and in
+        # those hours at least half as many sold as it said to buy: listed there, yours would have sold.
+        at_price = [s for low, s in seen if low >= resale * HIT_SHARE]
+        hit = len(at_price) >= 2 and sum(at_price) >= max(1, (units or 1) * 0.5)
+        if not seen or (not hit and _too_few_watched(db, snaps, sell_house, ts, due)):
+            done.append(("nodata", None, None, None, now, pid))   # the PC was off too much to tell
+            continue
+        typical = round(statistics.median(low for low, _ in seen))   # what it mostly sold for instead
+        keep = 1 - cut
+        expected = resale * keep - buy
+        if hit:
+            fraction = 1.0
+        else:
+            fraction = (min(typical, resale) * keep - buy) / expected if expected > 0 else 0.0
+            fraction = min(fraction, 0.5 if sold else 0.0)    # not enough sold at the price: some left over
+        done.append(("done", typical, max(-1.0, min(1.0, fraction)), int(hit), now, pid))
+    with db:
+        db.executemany("UPDATE predictions SET status=?, reached=?, fraction=?, hit=?, checked=? WHERE id=?", done)
+    return len(done)
+
+
+def _too_few_watched(db, snaps: dict, house: int, ts: int, due: int) -> bool:
+    if house not in snaps:
+        snaps[house] = [t for (t,) in db.execute("SELECT ts FROM snapshots WHERE house=?", (house,))]
+    return sum(ts < t <= due for t in snaps[house]) < max(4, (due - ts) / 3600 * 0.25)
+
+
+def track_record(db, now: int) -> dict:
+    """{"label": {label: tally}, "bucket": {(label, house kind): tally}, "item": {(house kind, item): tally},
+    "mine": {(label, house kind): [trades finished, made money, profit]}}
+    tally = [weight, weighted score, weighted own estimate, results, hits, sum of fractions]."""
+    out = {"label": {}, "bucket": {}, "item": {}, "mine": {}}
+
+    def add(label, kind, item, conf, fraction, hit, w):
+        score = max(0.0, min(1.0, fraction))
+        for key, part in ((label, "label"), ((label, kind), "bucket"), ((kind, item), "item")):
+            t = out[part].setdefault(key, [0.0, 0.0, 0.0, 0, 0, 0.0])
+            t[0] += w; t[1] += w * score; t[2] += w * (conf or 50) / 100; t[3] += 1; t[4] += hit; t[5] += fraction
+    for label, kind, item, conf, fraction, hit, ts, source in db.execute(
+            "SELECT label, kind, item, conf, fraction, hit, ts, source FROM predictions WHERE status='done'"):
+        w = 0.5 ** (max(0, now - ts) / LEARN_HALF_LIFE) * (REPLAY_WEIGHT if source == "replay" else 1.0)
+        add(label, kind, item, conf, fraction, hit, w)
+    # Your own trades: real money, so each counts several times as much as an automatic check
+    for label, kind, item, conf, ts, qty, cost, sold, got, lost, expected, closed in db.execute(
+            "SELECT label, kind, item, conf, ts, qty, cost, sold, got, lost, expected, closed FROM trades "
+            "WHERE label IS NOT NULL AND expected > 0"):
+        if not closed and now - ts < TRADE_HOLD_DAYS * DAY:
+            continue                                      # still selling
+        profit = trade_profit(qty, cost, sold, got, lost)
+        fraction = profit / expected
+        w = 0.5 ** (max(0, now - ts) / LEARN_HALF_LIFE) * TRADE_WEIGHT
+        add(label, kind, item, conf, fraction, int(fraction >= 0.9), w)
+        m = out["mine"].setdefault((label, kind), [0, 0, 0])
+        m[0] += 1; m[1] += profit > 0; m[2] += profit
+    return out
+
+
+TRADE_WEIGHT = 3                    # one of your own trades counts as much as 3 automatic checks
+TRADE_HOLD_DAYS = 14                # a trade with units left after this is scored on what did sell
+
+
+def trade_profit(qty, cost, sold, got, lost) -> int:
+    """Money made on the units sold so far (unsold units count at what they cost)."""
+    return round(got - cost * sold / max(1, qty) - lost)
+
+
+def lua_table(text: str, start: int = 0):
+    """Read one Lua value (as saved in SavedVariables) from text[start:]. Returns (value, end)."""
+    import re
+    token = re.compile(r'\s*(?:--[^\n]*\s*)*(?:("(?:[^"\\]|\\.)*")|(-?(?:0x[0-9a-fA-F]+|\d+\.?\d*(?:[eE][-+]?\d+)?))'
+                       r'|(true|false|nil)|([{}\[\]=,;]))', re.S)
+    unesc = {"n": "\n", "t": "\t", "\\": "\\", '"': '"', "'": "'", "r": "\r", "\n": "\n"}
+
+    def string(s):
+        out, i = [], 1
+        while i < len(s) - 1:
+            c = s[i]
+            if c == "\\":
+                n = s[i + 1]
+                if n.isdigit():
+                    j = i + 1
+                    while j < min(i + 4, len(s) - 1) and s[j].isdigit():
+                        j += 1
+                    out.append(chr(int(s[i + 1:j]))); i = j; continue
+                out.append(unesc.get(n, n)); i += 2; continue
+            out.append(c); i += 1
+        return "".join(out)
+
+    def nxt(pos):
+        m = token.match(text, pos)
+        if not m:
+            raise ValueError(f"can't read the saved data near {text[pos:pos + 40]!r}")
+        return m, m.end()
+
+    def value(pos):
+        m, pos = nxt(pos)
+        if m.group(1):
+            return string(m.group(1)), pos
+        if m.group(2):
+            v = m.group(2)
+            return (int(v, 16) if v.lower().startswith(("0x", "-0x")) else float(v) if any(c in v for c in ".eE")
+                    else int(v)), pos
+        if m.group(3):
+            return {"true": True, "false": False, "nil": None}[m.group(3)], pos
+        if m.group(4) != "{":
+            raise ValueError("expected a value")
+        tbl, n = {}, 1
+        while True:
+            m, after = nxt(pos)
+            if m.group(4) == "}":
+                return tbl, after
+            if m.group(4) in (",", ";"):
+                pos = after; continue
+            if m.group(4) == "[":
+                key, pos = value(after)
+                _, pos = nxt(pos)                        # ]
+                _, pos = nxt(pos)                        # =
+                tbl[key], pos = value(pos)
+            else:
+                tbl[n], pos = value(pos); n += 1
+    return value(start)
+
+
+def saved_variables(cfg) -> list[Path]:
+    """The addon's SavedVariables files (one per WoW account), next to the addon folder."""
+    raw = cfg.get("paths", "saved_variables", fallback="").strip()
+    if raw:
+        return [Path(raw)]
+    addon = Path(cfg.get("paths", "addon_folder", fallback=""))
+    root = addon.parent.parent.parent                    # ..._forever_\Interface\AddOns\PatternBroker
+    return sorted(root.glob("WTF/Account/*/SavedVariables/PatternBroker.lua"))
+
+
+def read_trades(db, cfg) -> int:
+    """Copy your trades from the addon's saved data (written when you /reload or log out)."""
+    rows = []
+    for path in saved_variables(cfg):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        at = text.find('["trades"] = {')
+        if at < 0:
+            continue
+        try:
+            trades, _ = lua_table(text, text.index("{", at))
+        except (ValueError, IndexError) as err:
+            print(f"(couldn't read your trades from {path.name}: {err})")
+            continue
+        for t in trades.values():
+            if not isinstance(t, dict) or not t.get("item") or not t.get("qty"):
+                continue
+            rows.append((t.get("who") or path.parent.parent.name, int(t.get("id") or 0), int(t["item"]), t.get("at"),
+                         t.get("why"), int(t.get("t") or 0), int(t["qty"]), int(t.get("cost") or 0),
+                         int(t.get("sold") or 0), int(t.get("got") or 0), int(t.get("lost") or 0),
+                         t.get("expected"), t.get("conf"), t.get("closed")))
+    if rows:
+        with db:
+            db.execute("DELETE FROM trades")                 # the addon's copy is the truth (forgotten ones go)
+            db.executemany("INSERT OR REPLACE INTO trades VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    return len(rows)
+
+
+def _blend(t, prior: float, k: float) -> float:
+    return (t[1] + k * prior) / (t[0] + k)
+
+
+def learned_factor(record: dict | None, label: str, kind: str, item: int):
+    """(how often this reason came true, what the app expected on average, item factor, results, hits,
+    average share of the expected profit, item results, item hits)."""
+    if not record or label not in record["label"]:
+        return None
+    lt = record["label"][label]
+    own = lt[2] / lt[0]                                   # what the app expected
+    seen = _blend(lt, own, LEARN_BLEND)                   # what happened, blended with that
+    t = record["bucket"].get((label, kind)) or lt
+    own_b = t[2] / t[0]
+    seen_b = _blend(t, seen, LEARN_BLEND)
+    it = record["item"].get((kind, item))
+    item_f = max(0.6, min(1.25, _blend(it, seen_b, ITEM_BLEND) / seen_b)) if it and seen_b > 0 else 1.0
+    return seen_b, own_b, item_f, t[3], t[4], t[5] / t[3], it[3] if it else 0, it[4] if it else 0
+
+
+def apply_record(record, label: str, kind: str, item: int, conf: int) -> tuple[int, str | None]:
+    """Confidence becomes the share of similar suggestions that came true, a little higher or lower when the
+    app rated this one above or below its usual for that reason."""
+    got = learned_factor(record, label, kind, item)
+    if not got:
+        return conf, None
+    seen, own, item_f, n, hits, avg, n_item, hits_item = got
+    relative = math.sqrt(conf / 100 / own) if own > 0 else 1.0
+    new = conf * max(LEARN_MIN, min(LEARN_MAX, seen * relative * item_f * 100 / conf))
+    new = max(1, min(99, round(new)))
+    if n < 3:
+        return new, None
+    move = "raised" if new > conf else "lowered" if new < conf else "kept"
+    note = (f"Track record: {label} suggestions at {kind} reached their price {hits} of {n} times "
+            f"(on average {avg:.0%} of the expected profit), so confidence is {move}"
+            + (f" from {conf} to {new}." if new != conf else f" at {conf}."))
+    if n_item:
+        note += f" This item: {hits_item} of {n_item} earlier suggestions came true."
+    mine = record.get("mine", {}).get((label, kind))
+    if mine:
+        note += (f" Your own {label} trades from {kind}: {mine[1]} of {mine[0]} made money "
+                 f"({'+' if mine[2] >= 0 else '-'}{gold(abs(mine[2]))}).")
+    return new, note
+
+
+def record_summary(record: dict | None, kind: str) -> list:
+    """[[label, results, hits, average share of the expected profit, confidence factor]] for one house."""
+    out = []
+    for (label, k), t in sorted((record or {}).get("bucket", {}).items()):
+        if k == kind:
+            got = learned_factor(record, label, kind, -1)       # factor at the app's usual confidence
+            f = max(LEARN_MIN, min(LEARN_MAX, got[0] / got[1])) if got and got[1] > 0 else 1.0
+            mine = record.get("mine", {}).get((label, k), [0, 0, 0])
+            out.append([label, t[3], t[4], round(t[5] / t[3], 3), round(f, 2), mine[0], mine[1], mine[2]])
+    return out
+
+
+def learn(db, houses_cfg: list[tuple[str, int]], now: int | None = None) -> tuple[dict, dict]:
+    """Score earlier suggestions, build this hour's (using the track record), and write them down."""
+    check_outcomes(db, now)
+    houses, deals = build(db, houses_cfg, now)
+    log_predictions(db, houses)
+    return houses, deals
+
+
+def replay(db, houses_cfg: list[tuple[str, int]], step: int = REPLAY_STEP) -> int:
+    """A first track record from the history already saved: rebuild the suggestions as they would have been
+    every 6 hours in the past and score them against what happened next. Past listings aren't kept, so
+    these use only the lowest price and the units listed (no floors) and count half."""
+    with db:
+        db.execute("DELETE FROM predictions WHERE source='replay'")
+    first_live = db.execute("SELECT MIN(ts) FROM predictions WHERE source='live'").fetchone()[0]
+    house_id = houses_cfg[0][1]
+    times = [t for (t,) in db.execute("SELECT ts FROM snapshots WHERE house=? ORDER BY ts", (house_id,))]
+    if not times:
+        return 0
+    end = min(first_live or times[-1], times[-1])
+    start = times[0] + MIN_DAYS * DAY
+    picked, last = [], None
+    for t in times:
+        if start <= t < end and (last is None or t - last >= step):
+            picked.append(t)
+            last = t
+    for n, t in enumerate(picked, 1):
+        check_outcomes(db, t, source="replay")
+        houses, _ = build(db, houses_cfg, now=t, replay=True)
+        made = log_predictions(db, houses, source="replay")
+        print(f"  {datetime.fromtimestamp(t, timezone.utc):%a %d %b %H:%M} UTC: {made} suggestions ({n}/{len(picked)})")
+    check_outcomes(db, times[-1], source="replay")
+    with db:
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('replayed', ?)", (str(time.time()),))
+    return len(picked)
+
+
+def names(db) -> dict[int, str]:
+    return {i: n for i, n in db.execute("SELECT item, name FROM item_names WHERE name != ''")}
+
+
+def vendor_prices(db) -> dict[int, tuple[int, int]]:
+    """{item: (what a merchant pays, what a merchant charges)} for items looked up so far."""
+    return {i: (v or 0, b or 0) for i, v, b in db.execute("SELECT item, vendor, buy FROM item_names WHERE vendor IS NOT NULL")}
+
+
+def fill_names(api, db, wanted: list[int], limit: int):
+    """Look up names and merchant prices, a limited number per run, most useful items first.
+    Items looked up before 0.7 have a name but no merchant price, so they are looked up again."""
+    done = {i for (i,) in db.execute("SELECT item FROM item_names WHERE vendor IS NOT NULL")}
+    todo = [i for i in dict.fromkeys(wanted) if i not in done][:limit]
+    if not todo:
+        return
+    now = int(time.time())
+
+    def one(item):
+        try:
+            return item, api.item_info(item)
+        except Exception as err:                      # keep going; this is nice to have
+            return item, err
+    failed = 0
+    with ThreadPoolExecutor(8) as pool:
+        for n, (item, info) in enumerate(pool.map(one, todo), 1):
+            if isinstance(info, Exception):
+                failed += 1
+                continue
+            db.execute("INSERT OR REPLACE INTO item_names (item, name, checked, vendor, buy, lvl) "
+                       "VALUES (?, ?, ?, ?, ?, ?)", (item, info[0], now, info[1], info[2], info[3]))
+            if n % 200 == 0:
+                db.commit()                             # don't keep the database locked for long
+    db.commit()
+    print(f"Looked up {len(todo) - failed} items" + (f" ({failed} failed, will retry)." if failed else "."))
+
+
+RECIPES_MAX_AGE = 14 * DAY
+
+
+def fill_recipes(api, db, force: bool = False):
+    """Download every profession recipe (about 3,000) once, then again every two weeks."""
+    row = db.execute("SELECT value FROM meta WHERE key='recipes'").fetchone()
+    if row and not force and time.time() - float(row[0]) < RECIPES_MAX_AGE:
+        return
+    print("Downloading profession recipes (a few minutes, once every two weeks)...")
+    got = api.recipes()
+    if not got:
+        print("No recipes came back; will try again next time.")
+        return
+    with db:
+        db.execute("DELETE FROM recipes")
+        db.execute("DELETE FROM reagents")
+        db.executemany("INSERT OR REPLACE INTO recipes VALUES (?, ?, ?, ?, ?)",
+                       [(r["id"], r["name"], r["profession"], r["item"], r["qty"]) for r in got])
+        db.executemany("INSERT OR REPLACE INTO reagents VALUES (?, ?, ?)",
+                       [(r["id"], item, qty) for r in got for item, qty in r["reagents"]])
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('recipes', ?)", (str(time.time()),))
+    print(f"Saved {len(got)} recipes.")
+
+
+def load_recipes(db) -> list[dict]:
+    reagents: dict[int, list] = {}
+    for recipe, item, qty in db.execute("SELECT recipe, item, qty FROM reagents"):
+        reagents.setdefault(recipe, []).append((item, qty))
+    return [{"id": r, "name": n, "profession": p, "item": i, "qty": q or 1, "reagents": reagents.get(r, [])}
+            for r, n, p, i, q in db.execute("SELECT recipe, name, profession, item, qty FROM recipes")]
+
+
+# =========================================================================== the addon's data file
+def lua_str(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
+
+
+def lua_val(v) -> str:
+    if v is None:
+        return "nil"
+    if isinstance(v, str):
+        return lua_str(v)
+    if isinstance(v, float):
+        return f"{v:g}"
+    if isinstance(v, (list, tuple)):
+        return "{" + ", ".join(lua_val(x) for x in v) + "}"
+    return str(v)
+
+
+def write_lua(path: Path, houses: dict[str, dict], deals: dict[str, list], item_names: dict[int, str]):
+    out = ["-- Written by Pattern Broker. Do not edit: it is replaced every hour.",
+           f"-- Generated {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC",
+           "PatternBroker_Official = {",
+           f"  generated = {int(time.time())},",
+           "  houses = {"]
+    for kind, h in houses.items():
+        out.append(f"    [{lua_str(kind)}] = {{ id = {h['id']}, snapshot = {h['snapshot']}, items = {{")
+        for item, s in h["items"].items():
+            row = [s["low"], s["market"], s["units"], s["avg14"], s["avg3"], s["sold_per_day"],
+                   s["sell_day"], s["buy_day"], s["hours"], s["days"], 1 if s["mixed"] else None]
+            out.append(f"      [{item}] = {{{', '.join(lua_val(v) for v in row)}}},")
+        out.append("    } },")
+    out.append("  },")
+    out.append("  deals = {")
+    # deals[kind] = { {item, name, lowest, sell for, units, profit, confidence, why, {reasons}} }
+    for kind, rows in deals.items():
+        out.append(f"    [{lua_str(kind)}] = {{")
+        for item, low, usual, units, profit, conf, *more in rows:
+            why, reasons = (more + [None, []])[:2]
+            out.append(f"      {{{item}, {lua_val(item_names.get(item))}, {low}, {usual}, {units}, {profit}, {conf}, "
+                       f"{lua_val(why)}, {lua_val(reasons)}}},")
+        out.append("    },")
+    out.append("  },")
+    # crafts[kind] = { {item, name, recipe, profession skill id, cost per item, sell for, units, profit,
+    #   confidence, why, {reasons}} }: the addon keeps the ones for your professions
+    out.append("  crafts = {")
+    for kind, h in houses.items():
+        out.append(f"    [{lua_str(kind)}] = {{")
+        for item, recipe, prof, cost, resale, units, profit, conf, why, reasons in h.get("crafts") or []:
+            out.append("      " + lua_val([item, item_names.get(item), recipe, prof, cost, resale, units, profit, conf,
+                                           why, reasons]) + ",")
+        out.append("    },")
+    out.append("  },")
+    # levels[kind] = { activity change (per mille), { {band, share now, share before, change} (per mille) } }
+    out.append("  levels = {")
+    for kind, h in houses.items():
+        lv = h.get("levels")
+        if lv:
+            pmv = lambda v: round(v * 1000)
+            bands = [[b, pmv(g["recent"]), pmv(g["before"]), pmv(g["growth"])] for b, g in lv["bands"].items()]
+            out.append(f"    [{lua_str(kind)}] = {lua_val([pmv(lv['activity']), bands])},")
+    out.append("  },")
+    # weekend[kind] = { index = {change, supply, sales (per mille), items, weekends, up, down, 1 if one-sided},
+    #   items = { [item] = {change, supply, sales (per mille), weekends, 1 if consistent, weekday price,
+    #                       weekend price, 1 if one-sided} } }
+    pm = lambda v: None if v is None else round(v * 1000)
+    out.append("  weekend = {")
+    for kind, h in houses.items():
+        ix = h.get("weekend")
+        if not ix:
+            continue
+        out.append(f"    [{lua_str(kind)}] = {{ index = {{{', '.join(lua_val(v) for v in (pm(ix['change']), pm(ix['supply']), pm(ix['sales']), ix['items'], ix['weekends'], ix['up'], ix['down'], 1 if ix['one_sided'] else None))}}}, items = {{")
+        for item, st in h["items"].items():
+            w = st.get("weekend")
+            if weekend_listed(st):
+                row = [pm(w["change"]), pm(w["supply"]), pm(w["sales"]), w["weekends"], 1 if w["consistent"] else None,
+                       w["weekday_price"], w["weekend_price"], 1 if w["one_sided"] else None]
+                out.append(f"      [{item}] = {{{', '.join(lua_val(v) for v in row)}}},")
+        out.append("    } },")
+    out.append("  },")
+    # floors[kind][item] = {floor price, units at it, units cheaper, units between it and the next price,
+    #   next price, days of sales to clear it, units of it ending within 2 hours, flip profit, flip units}
+    out.append("  floors = {")
+    for kind, h in houses.items():
+        out.append(f"    [{lua_str(kind)}] = {{")
+        for item, st in h["items"].items():
+            f = st.get("floor")
+            if f:
+                row = [f["price"], f["units"], f["in_front"], f["thin"], f["next"],
+                       None if f["clear_days"] is None else round(f["clear_days"], 1), f["ending"] or None,
+                       f["flip"], f["flip_units"]]
+                out.append(f"      [{item}] = {{{', '.join(lua_val(v) for v in row)}}},")
+        out.append("    },")
+    out.append("  },")
+    # record[kind] = { {reason, suggestions checked, came true, average share of expected profit (per mille),
+    #   confidence factor now (per mille), your finished trades, of them made money, their profit} }
+    out.append("  record = {")
+    for kind, h in houses.items():
+        rows = [[label, n, hits, round(avg * 1000), round(f * 1000), mine, won, money]
+                for label, n, hits, avg, f, mine, won, money in h.get("record") or []]
+        out.append(f"    [{lua_str(kind)}] = {lua_val(rows)},")
+    out.append("  },")
+    out.append("}")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
+    os.replace(tmp, path)                        # never leave a half-written file for the game
+
+
+# =========================================================================== PC commands
+def load_config() -> configparser.ConfigParser:
+    if not CONFIG_PATH.exists():
+        sys.exit(f"Missing {CONFIG_PATH.name}. Copy config.example.ini to config.ini and fill it in.")
+    cfg = configparser.ConfigParser()
+    cfg.read(CONFIG_PATH, encoding="utf-8")
+    return cfg
+
+
+def house_list(cfg) -> list[tuple[str, int]]:
+    """[('Horde', 114), ('Blackwater', 117)] from the [houses] section; blank entries are skipped."""
+    out = []
+    for kind in ("Horde", "Alliance", "Blackwater"):
+        raw = cfg.get("houses", kind.lower(), fallback="").strip()
+        if raw:
+            out.append((kind, int(raw)))
+    return out
+
+
+def client(cfg) -> Blizzard:
+    bn = cfg["battlenet"]
+    if not bn.get("client_id") or "PUT_" in bn.get("client_id", ""):
+        sys.exit("Fill in client_id and client_secret in config.ini (from https://develop.battle.net).")
+    return Blizzard(bn["client_id"], bn["client_secret"], bn.get("region", "eu"))
+
+
+def export(cfg, db, api: Blizzard | None = None):
+    addon = Path(cfg.get("paths", "addon_folder"))
+    if not addon.is_dir():
+        sys.exit(f"Addon folder not found: {addon}\nCheck [paths] addon_folder in config.ini.")
+    if api:
+        try:
+            fill_recipes(api, db)
+            # new items on the auction house: names, merchant prices and levels feed the deal finder
+            fill_names(api, db, [i for (i,) in db.execute("SELECT DISTINCT item FROM prev_auctions")], limit=1500)
+        except (OSError, http.client.HTTPException, ValueError) as err:
+            print(f"(item lookups skipped this time: {err})")
+    read_trades(db, cfg)                             # your own trades, from the addon's saved data
+    houses, deals = learn(db, house_list(cfg))
+    if api:
+        fill_names(api, db, [d[0] for rows in deals.values() for d in rows]
+                   + [c[0] for h in houses.values() for c in h.get("crafts") or []], limit=300)
+    target = addon / "PatternBroker_Data.lua"
+    write_lua(target, houses, deals, names(db))
+    total = sum(len(h["items"]) for h in houses.values())
+    print(f"Wrote {target} ({total} item prices, {sum(len(d) for d in deals.values())} deals).")
+
+
+def list_houses(api: Blizzard) -> list[dict]:
+    out = []
+    for h in api.houses():
+        listings, snap = api.house_listings(h.get("id"))
+        out.append({"id": h.get("id"), "name": h.get("name", "?"), "listings": len(listings), "snapshot": snap})
+    return out
+
+
+def cmd_houses(cfg):
+    for h in list_houses(client(cfg)):
+        when = datetime.fromtimestamp(h["snapshot"], timezone.utc).strftime("%H:%M UTC")
+        print(f"id {h['id']:>4}  {h['name']:<32} {h['listings']:>7} listings  (snapshot {when})")
+    print("\nPut the id of your Horde house (and the Blackwater one, if you use it) in config.ini under [houses].")
+    print("Compare a few prices with what you see in game to be sure you picked the right one.")
+
+
+def fetch_all(api: Blizzard, db, houses: list[tuple[str, int]]) -> bool:
+    new_data = False
+    for kind, house_id in houses:
+        listings, snap = api.house_listings(house_id)
+        if not listings:
+            print(f"{kind} ({house_id}): no listings returned.")
+        elif store_snapshot(db, house_id, snap, listings):
+            new_data = True
+            print(f"{kind} ({house_id}): saved snapshot {datetime.fromtimestamp(snap, timezone.utc):%Y-%m-%d %H:%M} "
+                  f"UTC, {len(listings)} listings.")
+        else:
+            print(f"{kind} ({house_id}): no new snapshot yet.")
+    return new_data
+
+
+def cmd_fetch(cfg, db, api=None) -> bool:
+    api = api or client(cfg)
+    houses = house_list(cfg)
+    if not houses:
+        sys.exit("No houses set in config.ini [houses]. Run the 'houses' command first.")
+    new_data = fetch_all(api, db, houses)
+    prune(db, hourly_days=cfg.getint("options", "hourly_days", fallback=14),
+          keep_days=cfg.getint("options", "keep_days", fallback=60))
+    if new_data:
+        export(cfg, db, api)
+    return new_data
+
+
+def pct(v) -> str:
+    return "  n/a" if v is None else f"{v * 100:+.0f}%"
+
+
+def cmd_weekend(cfg, db):
+    """Print the weekend study for each auction house."""
+    houses, _ = build(db, house_list(cfg))
+    try:
+        api = client(cfg)
+        wanted = []
+        for h in houses.values():
+            ranked = [(i, s) for i, s in h["items"].items() if weekend_listed(s)]
+            ranked.sort(key=lambda x: x[1]["weekend"]["change"])
+            wanted += [i for i, _ in ranked[:15] + ranked[-15:]]
+        fill_names(api, db, wanted, limit=60)
+    except (OSError, http.client.HTTPException, ValueError, SystemExit) as err:
+        print(f"(item names not looked up: {err})")
+    item_names = names(db)
+    for kind, h in houses.items():
+        ix = h.get("weekend")
+        print(f"\n=== {kind} auction house ===")
+        if not ix:
+            print("No weekend compared yet: it needs a weekend and the weekdays around it, at the same hours of the day.")
+            continue
+        early = ("  (weekdays on one side only: an early look)" if ix["one_sided"] else
+                 "  (only 1 weekend so far: an early look, not a pattern)" if ix["weekends"] < 2 else "")
+        print(f"Typical item at the weekend: price {pct(ix['change'])}, units listed {pct(ix['supply'])}, "
+              f"sales {pct(ix['sales'])}  ({ix['items']} items, up to {ix['weekends']} weekend(s)){early}")
+        print(f"Items that rose at least 5% every weekend: {ix['up']}; fell at least 5% every weekend: {ix['down']}")
+        ranked = [(i, s) for i, s in h["items"].items() if weekend_listed(s)]
+        ranked.sort(key=lambda x: x[1]["weekend"]["change"])
+        if not ranked:
+            print("\nItems are listed once a weekend has weekdays both before and after it (from the Monday after"
+                  "\na weekend the companion ran on). Until then a price that is simply moving would look the same.")
+        for title, part in (("Dearer at the weekend (sell then)", ranked[::-1][:15]),
+                            ("Cheaper at the weekend (buy then)", ranked[:15])):
+            if not ranked:
+                break
+            print(f"\n{title}:")
+            for item, s in part:
+                w = s["weekend"]
+                tag = "every weekend" if w["consistent"] else f"{w['weekends']} weekend(s)"
+                print(f"  {item_names.get(item, f'item {item}')[:34]:34} {pct(w['change']):>6}  "
+                      f"weekdays {w['weekday_price']:>8}c  weekend {w['weekend_price']:>8}c  listed {pct(w['supply']):>6}  "
+                      f"sales {pct(w['sales']):>6}  {tag}")
+
+
+def gold(copper) -> str:
+    if copper is None:
+        return "-"
+    g, s, c = copper // 10000, copper % 10000 // 100, copper % 100
+    return f"{g}g {s:02d}s" if g else f"{s}s {c:02d}c" if s else f"{c}c"
+
+
+def clears(days) -> str:
+    if days is None:
+        return "sales n/a"
+    return f"{days * 24:.0f} hours" if days < 2 else f"{days:.0f} days"
+
+
+def cmd_floors(cfg, db):
+    """Print the price floors: where most stock sits, what is above it and how soon it could go."""
+    houses, _ = build(db, house_list(cfg))
+    picks = {}
+    for kind, h in houses.items():
+        fl = [(i, s) for i, s in h["items"].items() if s.get("floor")]
+        fragile = sorted((x for x in fl if floor_fragile(x[1]["floor"])), key=lambda x: x[1]["floor"]["clear_days"])
+        flips = sorted((x for x in fl if x[1]["floor"]["flip"]), key=lambda x: -x[1]["floor"]["flip"])
+        biggest = sorted(fl, key=lambda x: -x[1]["floor"]["units"] * x[1]["floor"]["price"])
+        picks[kind] = (fl, fragile[:20], flips[:20], biggest[:15])
+    try:
+        fill_names(client(cfg), db, [i for p in picks.values() for part in p[1:] for i, _ in part], limit=80)
+    except (OSError, http.client.HTTPException, ValueError, SystemExit) as err:
+        print(f"(item names not looked up: {err})")
+    item_names = names(db)
+
+    def line(item, s):
+        f = s["floor"]
+        nxt = f"then {gold(f['next'])} ({f['gap'] * 100:+.0f}%)" if f["next"] else "almost nothing above"
+        end = f", {f['ending']} end within 2h" if f["ending"] else ""
+        return (f"  {item_names.get(item, f'item {item}')[:32]:32} {f['units']:>6} at {gold(f['price']):>9}"
+                f"  {f['in_front']:>5} cheaper  {f['thin']:>4} between  {nxt:28} sells {s['sold_per_day']:>6}/day"
+                f"  clears in {clears(f['clear_days'])}{end}")
+    for kind, (fl, fragile, flips, biggest) in picks.items():
+        print(f"\n=== {kind} auction house: {len(fl)} items with a clear floor ===")
+        print("\nFloors that could be bought out within a day, with a price jump of 15% or more behind them:")
+        for item, s in fragile or []:
+            print(line(item, s))
+        if not fragile:
+            print("  none right now")
+        print("\nFlips: buy what is listed at least 5% under the floor and relist 1c under it "
+              "(at most 2 days of sales):")
+        for item, s in flips:
+            f = s["floor"]
+            print(f"  {item_names.get(item, f'item {item}')[:32]:32} buy {f['flip_units']:>5}  relist at "
+                  f"{gold(f['price'] - 1):>9}  profit about {gold(f['flip']):>9}")
+        if not flips:
+            print("  none right now")
+        print("\nBiggest floors (by gold sitting at them):")
+        for item, s in biggest:
+            print(line(item, s))
+
+
+def cmd_items(cfg, db):
+    """Look up every item on the auction houses (names, merchant prices, levels) and all recipes now,
+    instead of a few hundred per hour."""
+    api = client(cfg)
+    fill_recipes(api, db, force=True)
+    wanted = [i for (i,) in db.execute("SELECT DISTINCT item FROM prev_auctions")]
+    wanted += [i for (i,) in db.execute("SELECT DISTINCT item FROM reagents UNION SELECT item FROM recipes")]
+    fill_names(api, db, wanted, limit=len(wanted))
+
+
+def cmd_learn(cfg, db):
+    """Replay the saved history for a first track record, then show it."""
+    print("Replaying the saved history: what would have been suggested every 6 hours, and what happened next...")
+    replay(db, house_list(cfg))
+    cmd_record(cfg, db)
+
+
+def cmd_record(cfg, db):
+    """How earlier suggestions turned out, per reason and auction house."""
+    now = int(time.time())
+    read_trades(db, cfg)
+    record = track_record(db, now)
+    counts = dict(db.execute("SELECT status, COUNT(*) FROM predictions GROUP BY status"))
+    print(f"\nSuggestions written down: {sum(counts.values())}; checked {counts.get('done', 0)}, still waiting "
+          f"{counts.get('open', 0)}, not enough data to tell {counts.get('nodata', 0)} (PC off).")
+    for kind, _ in house_list(cfg):
+        rows = record_summary(record, kind)
+        print(f"\n=== {kind} auction house ===")
+        if not rows:
+            print("  nothing checked yet")
+        for label, n, hits, avg, f, mine, won, money in sorted(rows, key=lambda r: -r[1]):
+            print(f"  {label:22} {n:>5} checked  {hits:>5} came true ({hits / n:>4.0%})  average {avg:>5.0%} of the "
+                  f"expected profit  confidence x{f:.2f}" + ("" if n >= 3 else "  (too few to use yet)")
+                  + (f"\n  {'':22} your trades: {won} of {mine} made money, {'+' if money >= 0 else '-'}{gold(abs(money))}"
+                     if mine else ""))
+    n_trades, n_open = db.execute("SELECT COUNT(*), SUM(closed IS NULL) FROM trades").fetchone()
+    if n_trades:
+        print(f"\nYour trades read from the addon: {n_trades} ({n_open or 0} still selling). Each finished one counts "
+              f"{TRADE_WEIGHT} times as much as an automatic check.")
+    print("\n'Came true' = where it would be sold, the lowest price stayed at the resale price for at least two"
+          "\nhourly snapshots, and in those hours at least half as many sold as it said to buy; all within its time"
+          "\n(2 days; 1 for time of day, 3-4 for supply and levelling, the weekend for weekend rise). Otherwise the"
+          "\nprofit counts at the price it mostly had instead, and at most half of it.")
+
+
+def cmd_run(cfg, db):
+    api = client(cfg)
+    if not db.execute("SELECT 1 FROM meta WHERE key='replayed'").fetchone():
+        try:
+            cmd_learn(cfg, db)
+        except sqlite3.Error as err:
+            print(f"(history replay skipped: {err})")
+    print("Running. Checking for a new hourly snapshot every 10 minutes. Press Ctrl+C to stop.")
+    while True:
+        try:
+            cmd_fetch(cfg, db, api)
+        except (OSError, http.client.HTTPException, ValueError, sqlite3.Error) as err:   # URLError is an OSError
+            print(f"Problem, will retry in 10 minutes: {err}")
+            try:
+                db.rollback()
+            except sqlite3.Error:
+                pass
+        time.sleep(600)
+
+
+def main(argv: list[str]):
+    command = argv[1] if len(argv) > 1 else "fetch"
+    cfg = load_config()
+    if command == "houses":
+        cmd_houses(cfg)
+        return
+    db = open_db(HERE / cfg.get("paths", "history_file", fallback="pattern_broker_history.sqlite"))
+    if command == "fetch":
+        cmd_fetch(cfg, db)
+    elif command == "run":
+        cmd_run(cfg, db)
+    elif command == "export":
+        export(cfg, db)
+    elif command == "weekend":
+        cmd_weekend(cfg, db)
+    elif command == "floors":
+        cmd_floors(cfg, db)
+    elif command == "items":
+        cmd_items(cfg, db)
+    elif command == "record":
+        cmd_record(cfg, db)
+    elif command == "learn":
+        cmd_learn(cfg, db)
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

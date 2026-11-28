@@ -1,0 +1,1078 @@
+-- Pattern Broker: the Deals and Weekend lists, shown in two places:
+--   * a Deals tab at the bottom of the auction house window, added through LibAHTab (the shared
+--     tab library Auctionator uses) so it sits in the same row as Auctionator's tabs;
+--   * a movable window you can open anywhere with /pb deals or the minimap button.
+-- One panel is moved between the two. Nothing here buys anything: Search only opens the item so
+-- you can buy it yourself, and away from the auction house you can save the deals as an
+-- Auctionator shopping list for later.
+local ADDON, ns = ...
+
+local TAB_ID = "PatternBrokerDeals"
+local TAB_TEXT = "Deals"
+local TAB_TITLE = "Pattern Broker - Deals"
+local ROW_HEIGHT = 22
+local NUM_ROWS = 15
+local SEARCH_WIDTH = 70
+local CALLER_ID = "Pattern Broker"
+local LIST_NAME = "Pattern Broker deals"
+local KINDS = { "Horde", "Alliance", "Blackwater" }
+local VIEWS = {
+  deals = {
+    { key = "name",   label = "Item",       width = 170, align = "LEFT" },
+    { key = "low",    label = "Price now",  width = 80,  align = "RIGHT" },
+    { key = "usual",  label = "Sell for",   width = 80,  align = "RIGHT" },
+    { key = "units",  label = "Buy up to",  width = 60,  align = "RIGHT" },
+    { key = "profit", label = "Profit",     width = 90,  align = "RIGHT" },
+    { key = "conf",   label = "Conf.",      width = 45,  align = "RIGHT" },
+    { key = "why",    label = "Why",        width = 130, align = "LEFT" },
+  },
+  weekend = {
+    { key = "name",     label = "Item",     width = 200, align = "LEFT" },
+    { key = "wdPrice",  label = "Weekdays", width = 90,  align = "RIGHT" },
+    { key = "wePrice",  label = "Weekend",  width = 90,  align = "RIGHT" },
+    { key = "change",   label = "Price",    width = 70,  align = "RIGHT" },
+    { key = "supply",   label = "Listed",   width = 70,  align = "RIGHT" },
+    { key = "sales",    label = "Sales",    width = 70,  align = "RIGHT" },
+    { key = "weekends", label = "Weekends", width = 65,  align = "RIGHT" },      -- every view 655 wide
+  },
+  floors = {
+    { key = "name",      label = "Item",      width = 165, align = "LEFT" },
+    { key = "price",     label = "Floor",     width = 75,  align = "RIGHT" },
+    { key = "units",     label = "At floor",  width = 55,  align = "RIGHT" },
+    { key = "inFront",   label = "Cheaper",   width = 55,  align = "RIGHT" },
+    { key = "nextPrice", label = "Then",      width = 80,  align = "RIGHT" },
+    { key = "gap",       label = "Jump",      width = 50,  align = "RIGHT" },
+    { key = "clearDays", label = "Clears in", width = 75,  align = "RIGHT" },
+    { key = "flip",      label = "Flip",      width = 100, align = "RIGHT" },
+  },
+  trades = {
+    { key = "name",     label = "Item",      width = 160, align = "LEFT" },
+    { key = "bought",   label = "Bought",    width = 50,  align = "RIGHT" },
+    { key = "paid",     label = "Paid each", width = 75,  align = "RIGHT" },
+    { key = "soldN",    label = "Sold",      width = 50,  align = "RIGHT" },
+    { key = "soldEach", label = "Got each",  width = 75,  align = "RIGHT" },
+    { key = "made",     label = "Profit",    width = 85,  align = "RIGHT" },
+    { key = "state",    label = "Status",    width = 85,  align = "LEFT" },
+    { key = "reason",   label = "Deal",      width = 75,  align = "LEFT" },
+  },
+}
+local VIEW_ORDER = { { "deals", "Deals" }, { "weekend", "Weekend" }, { "floors", "Floors" }, { "trades", "My trades" } }
+local DEFAULT_SORT = { deals = { "rank", false }, weekend = { "change", true }, floors = { "clearDays", false },
+                       trades = { "t", true } }
+
+local HEADER_HELP = {
+  low    = "The cheapest listing to buy. For a craft: what the materials for one cost.",
+  usual  = "What to sell it for. Click a row to see how it was worked out.",
+  units  = "How many to buy (or craft): never more than about 2 days of sales.",
+  profit = "If all of them sell at the Sell for price, after the auction house cut (5%; 15% at Blackwater).",
+  conf   = "Confidence, 0-100: days of history, how often it sells, how steady its price is, how long sales were "
+        .. "watched, and how sure the reason is.",
+  why    = "The main reason it is listed; +2 means two more reasons agree. Click a row for all the reasons.",
+  wdPrice  = "Usual price on the weekdays around the latest weekend, at the same hours of the day.",
+  wePrice  = "Usual price on the latest weekend (Saturday and Sunday, server time).",
+  change   = "How much dearer (+) or cheaper (-) at the weekend than on the weekdays around it, "
+          .. "the middle value over all weekends seen.",
+  supply   = "How many more (+) or fewer (-) units are listed at the weekend.",
+  sales    = "How much faster (+) or slower (-) it sells at the weekend, from hours the companion watched.",
+  weekends = "Weekends compared. \"every\": it went the same way every weekend.",
+  price     = "The floor: the price (within 1%) where far more units are listed than just above it.",
+  inFront   = "Units listed cheaper than the floor. They sell first.",
+  nextPrice = "The next price up where real stock sits (5% of the floor's units). "
+           .. "If the floor is bought out, this becomes the lowest price.",
+  gap       = "How far the price would jump if the floor were bought out.",
+  clearDays = "How long sales would take to use up the floor and everything cheaper, at today's rate. "
+           .. "Short times mean the price can jump soon, unless sellers keep restocking.",
+  flip      = "Profit if you buy everything at least 5% under the floor and relist it 1c under the floor, "
+           .. "after the auction house cut. Only shown when that sells in about 2 days.",
+  bought    = "Units you bought.",
+  paid      = "What you paid for each.",
+  soldN     = "Units sold so far, from your auction mail.",
+  soldEach  = "What you got for each one sold, after the auction house cut.",
+  made      = "Profit so far: money from what sold, minus what those units cost and any deposits lost "
+           .. "on expired or cancelled listings. Units not yet sold don't count yet.",
+  state     = "Holding: not listed yet. Listed: on the auction house. Sold: all gone.",
+  reason    = "The deal it was bought for. \"Own pick\": it wasn't on the deals list.",
+}
+
+local panel, ahHost, window
+local rows = {}
+local deals = {}              -- the rows of the current view
+local kind
+local view = "deals"
+local sortKey, sortDesc = "rank", false
+local waitingForNames = false
+local refreshQueued = false
+
+---------------------------------------------------------------------------
+-- Data
+---------------------------------------------------------------------------
+local function official()
+  local data = PatternBroker_Official
+  if type(data) == "table" then return data end
+end
+
+local function availableKinds()
+  local out, data = {}, official()
+  if data and type(data.houses) == "table" then
+    for _, k in ipairs(KINDS) do
+      if data.houses[k] then out[#out + 1] = k end
+    end
+  end
+  return out
+end
+
+local function itemInfo(id, fallbackName)
+  local name, quality, _
+  if C_Item and C_Item.GetItemInfo then name, _, quality = C_Item.GetItemInfo(id) end
+  if not name and GetItemInfo then name, _, quality = GetItemInfo(id) end
+  local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id))
+    or (GetItemIcon and GetItemIcon(id))
+  return name or fallbackName, quality, icon
+end
+
+-- Weekend view: every item the companion could compare. Names load as rows come into view.
+local function loadWeekend()
+  wipe(deals)
+  local data = official()
+  local w = data and type(data.weekend) == "table" and data.weekend[kind]
+  local i = 0
+  for id in pairs(w and w.items or {}) do
+    local we = ns.Weekend(id, kind)
+    if we and we.change then
+      i = i + 1
+      local name, quality, icon = itemInfo(id)
+      deals[#deals + 1] = {
+        rank = i, id = id, name = name or ("item " .. id), named = name ~= nil, quality = quality, icon = icon,
+        wdPrice = we.weekdayPrice or 0, wePrice = we.weekendPrice or 0, change = we.change,
+        supply = we.supply, sales = we.sales, weekends = we.weekends or 0, consistent = we.consistent,
+      }
+    end
+  end
+  return false
+end
+
+-- Floors view: every item with a clear floor. Names load as rows come into view.
+local function loadFloors()
+  wipe(deals)
+  local data = official()
+  local f = data and type(data.floors) == "table" and data.floors[kind]
+  local i = 0
+  for id in pairs(f or {}) do
+    local fl = ns.Floor(id, kind)
+    if fl then
+      i = i + 1
+      local name, quality, icon = itemInfo(id)
+      fl.rank, fl.id, fl.name, fl.named, fl.quality, fl.icon = i, id, name or ("item " .. id), name ~= nil, quality, icon
+      deals[#deals + 1] = fl
+    end
+  end
+  return false
+end
+
+-- My trades view: every trade, from any auction house, newest first
+local function loadTrades()
+  wipe(deals)
+  for i, t in ipairs(ns.db.trades or {}) do
+    local profit, left, status, each = ns.TradeState(t)
+    local name, quality, icon = itemInfo(t.item, t.name)
+    deals[#deals + 1] = {
+      rank = i, id = t.item, name = name or ("item " .. t.item), named = name ~= nil, quality = quality, icon = icon,
+      t = t.t, bought = t.qty, paid = math.floor(each + 0.5), soldN = t.sold,
+      soldEach = t.sold > 0 and math.floor(t.got / t.sold + 0.5) or nil, made = profit, state = status,
+      reason = t.why or "Own pick", trade = t, left = left,
+    }
+  end
+  return false
+end
+
+-- Fills `deals` from the companion's file. Returns true if some item names aren't cached yet.
+local function loadDeals()
+  if view == "weekend" then return loadWeekend() end
+  if view == "floors" then return loadFloors() end
+  if view == "trades" then return loadTrades() end
+  wipe(deals)
+  local data = official()
+  local list = data and type(data.deals) == "table" and data.deals[kind] or {}
+  local missing = false
+  local function add(id, fallback, row)
+    local name, quality, icon = itemInfo(id, fallback)
+    if not name then
+      missing = true
+      if C_Item and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
+    end
+    row.id, row.name, row.named, row.quality, row.icon = id, name or ("item " .. id), name ~= nil, quality, icon
+    deals[#deals + 1] = row
+  end
+  for _, d in ipairs(list) do
+    -- d = { itemID, name, lowest, sell for, units to buy, expected profit, confidence, why, {reasons} }
+    add(d[1], d[2], { low = d[3] or 0, usual = d[4] or 0, units = d[5] or 0, profit = d[6] or 0, conf = d[7] or 0,
+                      why = d[8] or "Dip", reasons = type(d[9]) == "table" and d[9] or {} })
+  end
+  -- Crafts for this character's professions
+  local mine = ns.MyProfessions and ns.MyProfessions() or {}
+  local crafts = data and type(data.crafts) == "table" and data.crafts[kind] or {}
+  for _, c in ipairs(crafts) do
+    -- c = { item, name, recipe, profession id, cost per item, sell for, units, profit, confidence, why, {reasons} }
+    local prof = c[4]
+    if prof and mine[prof] then
+      local state = ns.RecipeState(prof, c[1])
+      local profName = ns.PROFESSION_NAMES[prof] or "your profession"
+      local first, why, conf = nil, "Craft", c[9] or 0
+      if state == "known" then
+        first = "You know this recipe."
+      elseif state == "unknown" then
+        why, conf = "Craft (learn it)", math.floor(conf * 0.7 + 0.5)
+        first = "You have " .. profName .. " but this recipe wasn't in your profession window: learn it first."
+      else
+        why = "Craft (check)"
+        first = "Open your " .. profName .. " window once, so Pattern Broker can see which recipes you know."
+      end
+      local reasons = { first }
+      for _, r in ipairs(type(c[11]) == "table" and c[11] or {}) do reasons[#reasons + 1] = r end
+      add(c[1], c[2], { low = c[5] or 0, usual = c[6] or 0, units = c[7] or 0, profit = c[8] or 0, conf = conf,
+                        why = why, reasons = reasons, craft = true })
+    end
+  end
+  -- one ranking for everything: expected profit times confidence
+  table.sort(deals, function(a, b) return a.profit * a.conf > b.profit * b.conf end)
+  for i, d in ipairs(deals) do d.rank = i end
+  return missing
+end
+
+local function sortDeals()
+  table.sort(deals, function(a, b)
+    local x, y = a[sortKey], b[sortKey]
+    if sortKey == "name" then
+      x, y = x:lower(), y:lower()
+    elseif x == nil or y == nil then                   -- no figure: always last
+      if x == y then return a.rank < b.rank end
+      return y == nil
+    end
+    if x == y then return a.rank < b.rank end
+    if sortDesc then return x > y end
+    return x < y
+  end)
+end
+
+---------------------------------------------------------------------------
+-- Searching (never buys)
+---------------------------------------------------------------------------
+local function auctionatorAPI()
+  local api = Auctionator and Auctionator.API and Auctionator.API.v1
+  if api and api.MultiSearchExact then return api end
+end
+
+local function atAuctionHouse()
+  return AuctionHouseFrame ~= nil and AuctionHouseFrame:IsShown()
+end
+
+-- Names of all deals, and how many were left out because WoW hasn't loaded them yet.
+local function dealNames()
+  local names, skipped = {}, 0
+  for _, d in ipairs(deals) do
+    if not d.named then
+      local name = itemInfo(d.id)
+      if name then d.name, d.named = name, true end
+    end
+    if d.named then names[#names + 1] = d.name else skipped = skipped + 1 end
+  end
+  if skipped > 0 then
+    ns.Print(string.format("%d item(s) left out: their names haven't loaded yet. Try again in a moment.", skipped))
+  end
+  return names
+end
+
+-- Saves every deal as an exact-match Auctionator shopping list (works away from the AH).
+local function saveShoppingList()
+  local api = Auctionator and Auctionator.API and Auctionator.API.v1
+  if not (api and api.CreateShoppingList and api.ConvertToSearchString) then return end
+  local terms = {}
+  local names = dealNames()
+  for _, name in ipairs(names) do
+    local ok, s = pcall(api.ConvertToSearchString, CALLER_ID, { searchString = name, isExact = true })
+    terms[#terms + 1] = ok and s or name
+  end
+  if #terms == 0 then return end
+  if pcall(api.CreateShoppingList, CALLER_ID, LIST_NAME, terms) then
+    ns.Print(string.format("Saved %d deals as the Auctionator shopping list \"%s\".", #terms, LIST_NAME))
+  else
+    ns.Print("Couldn't save the Auctionator shopping list.")
+  end
+end
+
+local function blizzardSearch(name)
+  local ok = pcall(function()
+    local buyTab = AuctionHouseFrame.BuyTab or _G.AuctionHouseFrameBuyTab
+    if buyTab then buyTab:Click() end
+    local bar = AuctionHouseFrame.SearchBar
+    bar.SearchBox:SetText('"' .. name .. '"')
+    bar:StartSearch()
+  end)
+  if not ok then ns.Print("Couldn't start the search. Type the item name in the Buy tab.") end
+end
+
+-- Opens the item in Auctionator's Shopping tab, or Blizzard's Buy tab without Auctionator.
+-- Shift-click always uses Blizzard's Buy tab.
+local function searchItems(names)
+  if #names == 0 then return end
+  local api = auctionatorAPI()
+  if api and not IsShiftKeyDown() then
+    if pcall(api.MultiSearchExact, CALLER_ID, names) then return end
+  end
+  blizzardSearch(names[1])
+end
+
+local function searchDeal(d)
+  if not d then return end
+  if not atAuctionHouse() then ns.Print("Open the auction house to search for this item."); return end
+  if not d.named then
+    local name = itemInfo(d.id)
+    if not name then ns.Print("That item's name hasn't loaded yet. Try again in a moment."); return end
+    d.name, d.named = name, true
+  end
+  searchItems({ d.name })
+end
+
+---------------------------------------------------------------------------
+-- Drawing
+---------------------------------------------------------------------------
+local function confColor(c)
+  if c >= 70 then return 0.3, 1, 0.3 end
+  if c >= 40 then return 1, 0.82, 0 end
+  return 0.6, 0.6, 0.6
+end
+
+local function changeColor(fs, v)
+  if v and v >= 0.05 then fs:SetTextColor(0.3, 1, 0.3)
+  elseif v and v <= -0.05 then fs:SetTextColor(1, 0.45, 0.35)
+  else fs:SetTextColor(1, 1, 1) end
+end
+
+local function fillWeekendRow(row, d)
+  local cells = row.cells.weekend
+  cells.wdPrice:SetText(ns.Money(d.wdPrice))
+  cells.wePrice:SetText(ns.Money(d.wePrice))
+  cells.change:SetText(ns.Percent(d.change)); changeColor(cells.change, d.change)
+  cells.supply:SetText(ns.Percent(d.supply))
+  cells.sales:SetText(ns.Percent(d.sales)); changeColor(cells.sales, d.sales)
+  cells.weekends:SetText(d.consistent and (d.weekends .. ", every") or tostring(d.weekends))
+end
+
+local function fillFloorRow(row, d)
+  local cells = row.cells.floors
+  cells.price:SetText(ns.Money(d.price))
+  cells.units:SetText(tostring(d.units))
+  cells.inFront:SetText(tostring(d.inFront))
+  cells.nextPrice:SetText(d.nextPrice and ns.Money(d.nextPrice) or "none")
+  cells.gap:SetText(ns.Percent(d.gap))
+  cells.clearDays:SetText(ns.ClearsIn(d.clearDays))
+  if d.clearDays and d.clearDays <= 1 and (not d.gap or d.gap >= 0.15) then
+    cells.clearDays:SetTextColor(1, 0.82, 0)            -- could jump soon
+  else
+    cells.clearDays:SetTextColor(1, 1, 1)
+  end
+  cells.flip:SetText(d.flip and ns.Money(d.flip) or "-")
+end
+
+local function fillTradeRow(row, d)
+  local cells = row.cells.trades
+  cells.bought:SetText(tostring(d.bought))
+  cells.paid:SetText(ns.Money(d.paid))
+  cells.soldN:SetText(tostring(d.soldN))
+  cells.soldEach:SetText(d.soldEach and ns.Money(d.soldEach) or "-")
+  local m = d.made or 0
+  cells.made:SetText((m < 0 and "-" or "") .. ns.Money(math.abs(m)))
+  if d.soldN == 0 and m == 0 then cells.made:SetTextColor(0.6, 0.6, 0.6)
+  elseif m >= 0 then cells.made:SetTextColor(0.3, 1, 0.3) else cells.made:SetTextColor(1, 0.45, 0.35) end
+  cells.state:SetText(d.state)
+  cells.reason:SetText(d.reason)
+end
+
+local function tradesStatus()
+  local _, all = ns.TradeTotals()
+  if all.taken == 0 then return "My trades - none yet" end
+  return string.format("My trades - %d taken, %d finished, %d made money, %s%s so far", all.taken, all.closed,
+    all.won, all.profit < 0 and "-" or "+", ns.Money(math.abs(all.profit)))
+end
+
+local function weekendStatus()
+  local ix = ns.WeekendIndex(kind)
+  if not ix then return string.format("%s auction house - no weekend compared yet", kind) end
+  local early = ix.oneSided and ", early look" or ix.weekends < 2 and ", 1 weekend so far" or ""
+  return string.format("Weekend at %s: prices %s, listed %s, sales %s (%d items%s)", kind,
+    ns.Percent(ix.change), ns.Percent(ix.supply), ns.Percent(ix.sales), ix.items, early)
+end
+
+local function update()
+  if not panel or not panel:IsVisible() then return end
+  local n = #deals
+  local atAH = atAuctionHouse()
+  FauxScrollFrame_Update(panel.scroll, n, NUM_ROWS, ROW_HEIGHT)
+  local offset = FauxScrollFrame_GetOffset(panel.scroll)
+  for i = 1, NUM_ROWS do
+    local row, d = rows[i], deals[i + offset]
+    row.deal = d
+    if d and not d.named then                          -- weekend rows load their names when seen
+      local name, quality, icon = itemInfo(d.id)
+      if name then d.name, d.named, d.quality, d.icon = name, true, quality, icon or d.icon
+      elseif C_Item and C_Item.RequestLoadItemDataByID then
+        C_Item.RequestLoadItemDataByID(d.id); waitingForNames = true
+      end
+    end
+    if d then
+      row.icon:SetTexture(d.icon)
+      local c = d.quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[d.quality]
+      row.cells.name:SetText(d.name)
+      if c then row.cells.name:SetTextColor(c.r, c.g, c.b) else row.cells.name:SetTextColor(1, 1, 1) end
+      row.search:SetShown(atAH)
+      row:Show()
+    else
+      row:Hide()
+    end
+    if d and view == "weekend" then fillWeekendRow(row, d) end
+    if d and view == "floors" then fillFloorRow(row, d) end
+    if d and view == "trades" then fillTradeRow(row, d) end
+    if d and view == "deals" then
+      row.cells.low:SetText(ns.Money(d.low))
+      row.cells.usual:SetText(ns.Money(d.usual))
+      row.cells.units:SetText(tostring(d.units))
+      row.cells.profit:SetText(ns.Money(d.profit))
+      row.cells.conf:SetText(tostring(d.conf))
+      row.cells.conf:SetTextColor(confColor(d.conf))
+      row.cells.why:SetText(d.why or "")
+    end
+  end
+
+  local data = official()
+  local house = data and data.houses and data.houses[kind]
+  local age = house and ns.Ago(house.snapshot)
+  if view == "trades" then
+    panel.status:SetText(tradesStatus())
+    panel.empty:SetText(n > 0 and "" or "No trades yet.\nWhen you buy at the auction house, the purchase is tracked here "
+      .. "until it sells.\nBought something the addon didn't see? Right-click it in the Deals list.")
+  elseif house and view == "weekend" then
+    panel.status:SetText(weekendStatus())
+    local ix = ns.WeekendIndex(kind)
+    panel.empty:SetText(n > 0 and "" or ((ix and ix.oneSided and
+        "So far there are only weekdays on one side of a weekend, so the overall figure above is an early look.\n" or
+        "No weekend has been compared yet.\n")
+      .. "Items are listed once the companion has seen a weekend and weekdays both before and after it,\n"
+      .. "at matching hours of the day. Only steady items with at least 20 units listed are used."))
+  elseif house and view == "floors" then
+    panel.status:SetText(string.format("Floors at %s - %d item%s - prices from %s", kind, n, n == 1 and "" or "s", age))
+    panel.empty:SetText(n > 0 and "" or "No price floors in the latest data.\n"
+      .. "Start the companion (start_companion.bat), then type /reload.")
+  elseif not house then
+    panel.status:SetText("No price data loaded")
+    panel.empty:SetText("No price data yet.\nStart the companion (start_companion.bat), then type /reload.")
+  elseif n == 0 then
+    panel.status:SetText(string.format("%s auction house - prices from %s", kind, age))
+    panel.empty:SetText("No buying chances right now.\nMost need 3 days of prices and 6 hours of sales watched by the "
+      .. "companion;\nitems a merchant pays more for are listed straight away.")
+  else
+    local crafts = 0
+    for _, d in ipairs(deals) do if d.craft then crafts = crafts + 1 end end
+    panel.status:SetText(string.format("%s - %d chance%s%s - prices from %s", kind, n, n == 1 and "" or "s",
+      crafts > 0 and string.format(" (%d craft%s)", crafts, crafts == 1 and "" or "s") or "", age))
+    panel.empty:SetText("")
+  end
+  panel.empty:SetShown(n == 0)
+  local hasAuctionator = auctionatorAPI() ~= nil
+  panel.searchAll:SetShown(view == "deals" and n > 0 and hasAuctionator and atAH)
+  panel.saveList:SetShown(view == "deals" and n > 0 and hasAuctionator)
+  panel.saveList:ClearAllPoints()
+  if panel.searchAll:IsShown() then
+    panel.saveList:SetPoint("LEFT", panel.searchAll, "RIGHT", 6, 0)
+  else
+    panel.saveList:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 8)
+  end
+
+  for _, col in ipairs(VIEWS[view]) do
+    local b = panel.headers[view][col.key]
+    if col.key == sortKey then b.text:SetTextColor(1, 1, 1) else b.text:SetTextColor(1, 0.82, 0) end
+  end
+end
+
+local function refresh()
+  if not panel then return end
+  local kinds = availableKinds()
+  local valid = false
+  for _, k in ipairs(kinds) do if k == kind then valid = true end end
+  if not valid then
+    kind = nil
+    local here = ns.HouseKind()
+    for _, k in ipairs(kinds) do if k == here then kind = k end end
+    kind = kind or kinds[1]
+  end
+  local prev
+  for i = #KINDS, 1, -1 do
+    local k = KINDS[i]
+    local b = panel.kindButtons[k]
+    local present = false
+    for _, have in ipairs(kinds) do if have == k then present = true end end
+    b:SetShown(present and #kinds > 1)
+    b:SetEnabled(k ~= kind)
+    if present then
+      b:ClearAllPoints()
+      if prev then b:SetPoint("RIGHT", prev, "LEFT", -4, 0) else b:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -7) end
+      prev = b
+    end
+  end
+  waitingForNames = loadDeals()
+  sortDeals()
+  update()
+end
+
+local function queueRefresh()
+  if refreshQueued then return end
+  refreshQueued = true
+  C_Timer.After(0.5, function()
+    refreshQueued = false
+    if panel and panel:IsVisible() and waitingForNames then
+      if view == "weekend" then waitingForNames = false; update() else refresh() end
+    end
+  end)
+end
+
+local function scrollBy(delta)
+  local bar = panel.scroll.ScrollBar or _G[panel.scroll:GetName() .. "ScrollBar"]
+  if bar then bar:SetValue(bar:GetValue() - delta * ROW_HEIGHT * 3) end
+end
+
+local function createHeader(parent, columns)
+  local header = CreateFrame("Frame", nil, parent)
+  header:SetHeight(20)
+  header:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, -36)
+  header:SetPoint("RIGHT", parent, "RIGHT", -30, 0)       -- room for the scroll bar
+  local x = 0
+  for _, col in ipairs(columns) do
+    local b = CreateFrame("Button", nil, header)
+    b:SetSize(col.width, 20)
+    b:SetPoint("LEFT", header, "LEFT", x, 0)
+    local fs = b:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    fs:SetPoint("LEFT", 6, 0)
+    fs:SetPoint("RIGHT", -6, 0)
+    fs:SetJustifyH(col.align)
+    fs:SetText(col.label)
+    b.text = fs
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.08)
+    b:SetScript("OnClick", function()
+      if sortKey == col.key then
+        sortDesc = not sortDesc
+      else
+        sortKey = col.key
+        sortDesc = col.key ~= "name"     -- numbers start biggest first, names A-Z
+      end
+      sortDeals()
+      update()
+    end)
+    if HEADER_HELP[col.key] then
+      b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:SetText(col.label)
+        GameTooltip:AddLine(HEADER_HELP[col.key], 1, 1, 1, true)
+        GameTooltip:Show()
+      end)
+      b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+    header[col.key] = b
+    x = x + col.width
+  end
+  local line = header:CreateTexture(nil, "ARTWORK")
+  line:SetColorTexture(1, 1, 1, 0.15)
+  line:SetHeight(1)
+  line:SetPoint("BOTTOMLEFT")
+  line:SetPoint("BOTTOMRIGHT")
+  return header
+end
+
+-- The reasons behind one row, in a panel beside the list. Click the row again to close it.
+local whyTip, whyFor
+local function showWhy(row)
+  local d = row.deal
+  if not d then return end
+  if not whyTip then
+    whyTip = CreateFrame("GameTooltip", "PatternBrokerWhyTooltip", UIParent, "GameTooltipTemplate")
+  end
+  if whyFor == d and whyTip:IsShown() then whyTip:Hide(); whyFor = nil; return end
+  whyFor = d
+  whyTip:SetOwner(panel, "ANCHOR_NONE")
+  whyTip:ClearAllPoints()
+  whyTip:SetPoint("TOPLEFT", panel, "TOPRIGHT", 6, 0)
+  if whyTip.SetMinimumWidth then whyTip:SetMinimumWidth(340) end
+  whyTip:SetText(d.name, 1, 1, 1)
+  if view == "deals" then
+    whyTip:AddLine(string.format("%s - buy %d, sell for %s, profit about %s (confidence %d)", d.why or "Deal",
+      d.units or 0, ns.Money(d.usual), ns.Money(d.profit), d.conf or 0), 1, 0.82, 0, true)
+    for _, r in ipairs(d.reasons or {}) do
+      local warn = r:find("^Warning") or r:find("^Risk")
+      whyTip:AddLine(" ")
+      whyTip:AddLine(r, warn and 1 or 0.9, warn and 0.5 or 0.9, warn and 0.4 or 0.9, true)
+    end
+    local sales = ns.SalesStats(d.id, d.name)
+    if sales then
+      whyTip:AddLine(" ")
+      local txt = string.format("Your own sales: %d sold", sales.units)
+      if sales.avgUnit then txt = txt .. " at " .. ns.Money(sales.avgUnit) .. " each" end
+      if sales.expired > 0 then
+        txt = txt .. string.format(", %d expired (%d%% of your auctions sold)", sales.expired,
+          math.floor(sales.sellRate * 100 + 0.5))
+      end
+      whyTip:AddLine(txt, 0.6, 0.85, 1, true)
+    end
+    local mine = ns.TradeStats and ns.TradeStats(d.id)
+    if mine then
+      whyTip:AddLine(string.format("Your trades in it: %d taken, %d finished, %d made money, %s%s so far.", mine.taken,
+        mine.closed, mine.won, mine.profit < 0 and "-" or "+", ns.Money(math.abs(mine.profit))), 0.6, 0.85, 1, true)
+    end
+    whyTip:AddLine(" ")
+    whyTip:AddLine("Bought it and the addon didn't notice? Right-click the row.", 0.5, 0.5, 0.5, true)
+  elseif view == "trades" then
+    local t = d.trade
+    local when = date and date("%a %d %b %H:%M", t.t) or tostring(t.t)
+    whyTip:AddLine(string.format("Bought %d at %s, %s each (%s), %s", t.qty, t.at or "?", ns.Money(d.paid),
+      t.source == "manual" and "entered by you" or t.source == "mail" and "from your mail" or "seen at the auction house",
+      when), 1, 0.82, 0, true)
+    if t.why then
+      whyTip:AddLine(string.format("Deal: %s - sell %s for %s, expected profit %s (confidence %d).", t.why,
+        t.sellAt == t.at and "there" or ("at " .. (t.sellAt or "?")), ns.Money(t.sellFor), ns.Money(t.expected or 0),
+        t.conf or 0), 0.9, 0.9, 0.9, true)
+    else
+      whyTip:AddLine("It wasn't on the deals list when you bought it.", 0.9, 0.9, 0.9, true)
+    end
+    for _, p in ipairs(t.posts or {}) do
+      whyTip:AddLine(string.format("Listed %d at %s for %s each, deposit %s: %s", p.qty, p.at or "?", ns.Money(p.price),
+        ns.Money(p.deposit or 0), p.state), 0.7, 0.85, 1, true)
+    end
+    if t.sold > 0 then
+      whyTip:AddLine(string.format("Sold %d of %d%s for %s after the cut.", t.sold, t.qty,
+        t.soldAt and (" at " .. t.soldAt) or "", ns.Money(t.got)), 0.3, 1, 0.3, true)
+    end
+    if t.lost > 0 then whyTip:AddLine("Deposits lost: " .. ns.Money(t.lost), 1, 0.5, 0.4, true) end
+    if t.expected and d.left <= 0 then
+      whyTip:AddLine(string.format("Made %s against %s expected.", ns.Money(d.made), ns.Money(t.expected)), 1, 1, 1, true)
+    end
+    whyTip:AddLine(" ")
+    whyTip:AddLine("Right-click to stop tracking this trade.", 0.5, 0.5, 0.5)
+  else
+    for _, l in ipairs(ns.TooltipLines(d.id)) do whyTip:AddDoubleLine(l[1], l[2], 0.7, 0.7, 0.7, 1, 1, 1) end
+  end
+  whyTip:AddLine(" ")
+  whyTip:AddLine("Click the row again to close. Double-click to search.", 0.5, 0.5, 0.5)
+  whyTip:Show()
+end
+
+function ns.HideWhy() if whyTip then whyTip:Hide(); whyFor = nil end end
+
+local function createRow(parent, i)
+  local row = CreateFrame("Button", nil, parent)
+  row:SetHeight(ROW_HEIGHT)
+  row:SetPoint("TOPLEFT", parent.header, "BOTTOMLEFT", 0, -(i - 1) * ROW_HEIGHT)
+  row:SetPoint("RIGHT", parent.header, "RIGHT")
+  if i % 2 == 0 then
+    local bg = row:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(1, 1, 1, 0.03)
+  end
+  local hl = row:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetAllPoints()
+  hl:SetColorTexture(1, 1, 1, 0.08)
+
+  row.icon = row:CreateTexture(nil, "ARTWORK")
+  row.icon:SetSize(ROW_HEIGHT - 4, ROW_HEIGHT - 4)
+  row.icon:SetPoint("LEFT", row, "LEFT", 4, 0)
+
+  -- one set of cells per view; the name cell is shared
+  row.cells = {}
+  local x = 0
+  for _, v in ipairs(VIEW_ORDER) do
+    local name = v[1]
+    local columns = VIEWS[name]
+    row.cells[name] = {}
+    x = 0
+    for c, col in ipairs(columns) do
+      if c == 1 and row.cells.name then
+        row.cells[name].name = row.cells.name
+      else
+        local fs = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        local left = x + 6
+        if c == 1 then left = left + ROW_HEIGHT end
+        fs:SetPoint("LEFT", row, "LEFT", left, 0)
+        fs:SetWidth(col.width - (left - x) - 6)
+        fs:SetJustifyH(col.align)
+        if fs.SetWordWrap then fs:SetWordWrap(false) end
+        row.cells[name][col.key] = fs
+        if c == 1 then row.cells.name = fs end
+      end
+      x = x + col.width
+    end
+  end
+  for key, fs in pairs(row.cells.deals) do row.cells[key] = fs end      -- deals cells by plain key
+  x = 0
+  for _, col in ipairs(VIEWS.deals) do x = x + col.width end
+
+  row.search = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+  row.search:SetSize(SEARCH_WIDTH - 6, ROW_HEIGHT - 2)
+  row.search:SetPoint("LEFT", row, "LEFT", x + 3, 0)
+  row.search:SetText("Search")
+  row.search:SetScript("OnClick", function() searchDeal(row.deal) end)
+
+  row:SetScript("OnEnter", function(self)
+    if not self.deal then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetItemByID(self.deal.id)
+    GameTooltip:AddLine("Click for why it is listed", 0.5, 0.8, 1)
+    if atAuctionHouse() then GameTooltip:AddLine("Shift-click to search for it in the Buy tab", 0.5, 0.8, 1) end
+    GameTooltip:Show()
+  end)
+  row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- Shift-click: while typing in chat it links the item; at the auction house it searches for it in the
+  -- Buy tab (like shift-clicking an item in your bags); elsewhere it links it in chat. Double-click searches.
+  row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  row:SetScript("OnClick", function(self, button)
+    if not self.deal then return end
+    if button == "RightButton" then
+      ns.HideWhy()
+      if view == "deals" then
+        StaticPopup_Show("PATTERNBROKER_TAKE_DEAL", self.deal.name, nil, { deal = self.deal, kind = kind })
+      elseif view == "trades" then
+        StaticPopup_Show("PATTERNBROKER_FORGET_TRADE", self.deal.name, nil, self.deal.trade)
+      end
+      return
+    end
+    if IsModifiedClick and IsModifiedClick("CHATLINK") then
+      local _, link = GetItemInfo(self.deal.id)
+      local typing = ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()
+      if atAuctionHouse() and not typing then
+        searchDeal(self.deal)                    -- shift is held, so this uses Blizzard's Buy tab
+      elseif link and ChatEdit_InsertLink then
+        ChatEdit_InsertLink(link)
+      end
+      return
+    end
+    showWhy(self)
+  end)
+  row:SetScript("OnDoubleClick", function(self) searchDeal(self.deal) end)
+  row:EnableMouseWheel(true)
+  row:SetScript("OnMouseWheel", function(_, delta) scrollBy(delta) end)
+  return row
+end
+
+local function createPanel()
+  panel = CreateFrame("Frame", "PatternBrokerDealsFrame", UIParent)
+  panel:Hide()
+
+  local bg = panel:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  bg:SetColorTexture(0, 0, 0, 0.35)
+
+  panel.viewButtons = {}
+  local prevView
+  for _, v in ipairs(VIEW_ORDER) do
+    local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    b:SetSize(v[1] == "trades" and 80 or 70, 22)
+    if prevView then b:SetPoint("LEFT", prevView, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -7) end
+    b:SetText(v[2])
+    b:SetScript("OnClick", function() ns.SetDealsView(v[1]) end)
+    panel.viewButtons[v[1]] = b
+    prevView = b
+  end
+
+  panel.status = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+  panel.status:SetPoint("LEFT", prevView, "RIGHT", 10, 0)
+
+  panel.kindButtons = {}                 -- placed in refresh(), so there is no gap for a missing house
+  for _, k in ipairs(KINDS) do
+    local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    b:SetSize(90, 22)
+    b:SetText(k)
+    b:SetScript("OnClick", function() kind = k; ns.HideWhy(); refresh() end)
+    b:Hide()
+    panel.kindButtons[k] = b
+  end
+
+  panel.headers = {}
+  for name, columns in pairs(VIEWS) do panel.headers[name] = createHeader(panel, columns) end
+  panel.header = panel.headers.deals          -- rows and the scroll frame hang off this one
+
+  local scroll = CreateFrame("ScrollFrame", "PatternBrokerDealsScroll", panel, "FauxScrollFrameTemplate")
+  scroll:SetPoint("TOPLEFT", panel.header, "BOTTOMLEFT", 0, 0)
+  scroll:SetPoint("RIGHT", panel.header, "RIGHT", 0, 0)
+  scroll:SetHeight(NUM_ROWS * ROW_HEIGHT)
+  scroll:SetScript("OnVerticalScroll", function(self, offset)
+    FauxScrollFrame_OnVerticalScroll(self, offset, ROW_HEIGHT, update)
+  end)
+  panel.scroll = scroll
+
+  for i = 1, NUM_ROWS do rows[i] = createRow(panel, i) end
+
+  panel.empty = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+  panel.empty:SetPoint("CENTER", panel, "CENTER", 0, 10)
+  panel.empty:SetJustifyH("CENTER")
+
+  panel.searchAll = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  panel.searchAll:SetSize(200, 22)
+  panel.searchAll:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 8)
+  panel.searchAll:SetText("Search all in Auctionator")
+  panel.searchAll:SetScript("OnClick", function() searchItems(dealNames()) end)
+  panel.searchAll:Hide()
+
+  panel.saveList = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  panel.saveList:SetSize(200, 22)
+  panel.saveList:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 8)
+  panel.saveList:SetText("Save as Auctionator list")
+  panel.saveList:SetScript("OnClick", saveShoppingList)
+  panel.saveList:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Save as Auctionator list")
+    GameTooltip:AddLine("Saves these deals as the shopping list \"" .. LIST_NAME .. "\".", 1, 1, 1, true)
+    GameTooltip:AddLine("At the auction house, open Auctionator's Shopping tab and search it.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  panel.saveList:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  panel.saveList:Hide()
+
+  local hint = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+  hint:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -12, 14)
+  hint:SetText("Click a column to sort. /reload loads new prices.")
+
+  panel:SetScript("OnShow", refresh)
+  panel:SetScript("OnHide", function() ns.HideWhy() end)
+  ns.SetDealsView(view)
+end
+
+function ns.RefreshDeals() if panel and panel:IsVisible() then refresh() end end
+
+-- Right-click a deal: "I bought this"; right-click a trade: stop tracking it
+if StaticPopupDialogs then
+  StaticPopupDialogs.PATTERNBROKER_TAKE_DEAL = {
+    text = "Track a trade in %s.\nHow many did you buy? Type 20 to use the deal's price, or 20@1.05 for 1.05 gold each.",
+    button1 = ACCEPT or "Accept", button2 = CANCEL or "Cancel", hasEditBox = true,
+    OnShow = function(self, data)
+      local box = self.editBox or self.EditBox
+      if box and data then box:SetText(tostring(data.deal.units or "")) end
+    end,
+    OnAccept = function(self, data)
+      local box = self.editBox or self.EditBox
+      ns.TakeDealManually(data.deal, box and box:GetText(), data.kind)
+    end,
+    EditBoxOnEnterPressed = function(self)
+      local parent = self:GetParent()
+      ns.TakeDealManually(parent.data.deal, self:GetText(), parent.data.kind)
+      parent:Hide()
+    end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+  }
+  StaticPopupDialogs.PATTERNBROKER_FORGET_TRADE = {
+    text = "Stop tracking your trade in %s? Its figures are removed.",
+    button1 = YES or "Yes", button2 = NO or "No",
+    OnAccept = function(_, t) ns.ForgetTrade(t) end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+  }
+end
+
+-- Switches between the Deals and Weekend lists
+function ns.SetDealsView(name)
+  if not VIEWS[name] then return end
+  view = name
+  sortKey, sortDesc = DEFAULT_SORT[name][1], DEFAULT_SORT[name][2]
+  ns.HideWhy()
+  if not panel then return end
+  for v, header in pairs(panel.headers) do header:SetShown(v == view) end
+  for _, row in ipairs(rows) do
+    row.cells.name:SetWidth(VIEWS[view][1].width - ROW_HEIGHT - 12)
+    for v, cells in pairs(row.cells) do
+      if VIEWS[v] then
+        for key, fs in pairs(cells) do if key ~= "name" then fs:SetShown(v == view) end end
+      end
+    end
+  end
+  for v, b in pairs(panel.viewButtons) do b:SetEnabled(v ~= view) end
+  if panel.scroll.ScrollBar then pcall(panel.scroll.ScrollBar.SetValue, panel.scroll.ScrollBar, 0) end
+  if panel:IsVisible() then refresh() end
+end
+
+function ns.ShowView(name)
+  ns.SetDealsView(name)
+  if window and not (panel and panel:IsVisible()) then window:Show() end
+end
+function ns.ShowWeekend() ns.ShowView("weekend") end
+
+-- Moves the one panel into a host frame (the AH tab or the window).
+local function attach(host, left, top, right, bottom)
+  if not panel then return end
+  panel:SetParent(host)
+  panel:ClearAllPoints()
+  panel:SetPoint("TOPLEFT", host, "TOPLEFT", left, top)
+  panel:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", right, bottom)
+  panel:SetFrameLevel(host:GetFrameLevel() + 2)
+  panel:Show()
+  refresh()
+end
+
+---------------------------------------------------------------------------
+-- The movable window (works anywhere)
+---------------------------------------------------------------------------
+local function createWindow()
+  window = CreateFrame("Frame", "PatternBrokerDealsWindow", UIParent, "BasicFrameTemplateWithInset")
+  window:SetSize(800, 480)
+  window:SetPoint("CENTER")
+  window:SetFrameStrata("HIGH")
+  window:SetToplevel(true)
+  window:SetClampedToScreen(true)
+  window:SetMovable(true)
+  window:EnableMouse(true)
+  window:RegisterForDrag("LeftButton")
+  window:SetScript("OnDragStart", window.StartMoving)
+  window:SetScript("OnDragStop", window.StopMovingOrSizing)
+  window:Hide()
+  local title = window.TitleText
+  if not title then
+    title = window:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    title:SetPoint("TOP", window, "TOP", 0, -5)
+  end
+  title:SetText(TAB_TITLE)
+  tinsert(UISpecialFrames, "PatternBrokerDealsWindow")      -- Escape closes it
+
+  window:SetScript("OnShow", function(self) attach(self, 6, -26, -6, 4) end)
+  window:SetScript("OnHide", function()
+    -- give the panel back to the AH tab if that is what's on screen
+    if ahHost and ahHost:IsVisible() then attach(ahHost, 0, 0, 0, 0) else panel:Hide() end
+  end)
+end
+
+function ns.ToggleDealsWindow()
+  if not window then return end
+  if window:IsShown() then window:Hide() else window:Show() end
+end
+
+---------------------------------------------------------------------------
+-- Minimap button: click to open the window, drag to move it round the minimap
+---------------------------------------------------------------------------
+local minimapButton
+
+local function placeMinimapButton()
+  local angle = math.rad(ns.db.settings.minimapAngle or 210)
+  minimapButton:ClearAllPoints()
+  minimapButton:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * 80, math.sin(angle) * 80)
+end
+
+local function createMinimapButton()
+  if not Minimap then return end
+  local b = CreateFrame("Button", "PatternBrokerMinimapButton", Minimap)
+  b:SetSize(31, 31)
+  b:SetFrameStrata("MEDIUM")
+  b:SetFrameLevel(8)
+  b:RegisterForClicks("LeftButtonUp")
+  b:RegisterForDrag("LeftButton")
+  b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+  local bg = b:CreateTexture(nil, "BACKGROUND")
+  bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+  bg:SetSize(20, 20)
+  bg:SetPoint("TOPLEFT", 7, -5)
+  local icon = b:CreateTexture(nil, "ARTWORK")
+  icon:SetTexture("Interface\\Icons\\INV_Misc_Coin_01")
+  icon:SetSize(17, 17)
+  icon:SetPoint("TOPLEFT", 7, -6)
+  local border = b:CreateTexture(nil, "OVERLAY")
+  border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+  border:SetSize(53, 53)
+  border:SetPoint("TOPLEFT")
+
+  b:SetScript("OnClick", ns.ToggleDealsWindow)
+  b:SetScript("OnDragStart", function(self)
+    self:SetScript("OnUpdate", function()
+      local mx, my = Minimap:GetCenter()
+      local px, py = GetCursorPosition()
+      local scale = Minimap:GetEffectiveScale()
+      ns.db.settings.minimapAngle = math.deg(math.atan2(py / scale - my, px / scale - mx))
+      placeMinimapButton()
+    end)
+  end)
+  b:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+  b:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:SetText("Pattern Broker")
+    GameTooltip:AddLine("Click: open or close the Deals window", 1, 1, 1)
+    GameTooltip:AddLine("Drag: move this button", 1, 1, 1)
+    GameTooltip:AddLine("/pb minimap hides it", 0.7, 0.7, 0.7)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  minimapButton = b
+  placeMinimapButton()
+  b:SetShown(not ns.db.settings.hideMinimap)
+end
+
+function ns.ToggleMinimapButton()
+  ns.db.settings.hideMinimap = not ns.db.settings.hideMinimap
+  if minimapButton then minimapButton:SetShown(not ns.db.settings.hideMinimap) end
+  ns.Print(ns.db.settings.hideMinimap and "Minimap button hidden. /pb minimap shows it again."
+    or "Minimap button shown.")
+end
+
+local function createOwnTab()
+  local tabs = AuctionHouseFrame.Tabs
+  local last = tabs and tabs[#tabs]
+  local tab = CreateFrame("Button", "PatternBrokerDealsTab", AuctionHouseFrame, "AuctionHouseFrameDisplayModeTabTemplate")
+  tab:SetText(TAB_TEXT)
+  PanelTemplates_TabResize(tab, 20, nil, 70)
+  if last then tab:SetPoint("TOPLEFT", last, "TOPRIGHT", 3, 0) end
+  PanelTemplates_DeselectTab(tab)
+  hooksecurefunc(AuctionHouseFrame, "SetDisplayMode", function(_, mode)
+    if mode ~= nil and #mode > 0 then
+      ahHost:Hide()
+      PanelTemplates_DeselectTab(tab)
+    end
+  end)
+  tab:SetScript("OnClick", function()
+    AuctionHouseFrame:SetDisplayMode({})
+    AuctionHouseFrame.displayMode = nil
+    for _, t in ipairs(tabs or {}) do PanelTemplates_DeselectTab(t) end
+    PanelTemplates_SelectTab(tab)
+    AuctionHouseFrame:SetTitle(TAB_TITLE)
+    ahHost:Show()
+  end)
+end
+
+local function createTab()
+  if ahHost or not AuctionHouseFrame then return end
+  -- an empty frame inside the AH window; the panel moves into it when the tab is selected
+  ahHost = CreateFrame("Frame", "PatternBrokerDealsTabFrame", AuctionHouseFrame)
+  ahHost:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPLEFT", 8, -62)
+  ahHost:SetPoint("BOTTOMRIGHT", AuctionHouseFrame, "BOTTOMRIGHT", -8, 28)
+  ahHost:Hide()
+  ahHost:SetScript("OnShow", function(self)
+    if window and window:IsShown() then window:Hide() end   -- one copy on screen at a time
+    attach(self, 0, 0, 0, 0)
+  end)
+  local lib = LibStub and LibStub("LibAHTab-1-0", true)
+  if lib and pcall(lib.CreateTab, lib, TAB_ID, ahHost, TAB_TEXT, TAB_TITLE) then return end
+  createOwnTab()
+end
+
+---------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------
+local frame = CreateFrame("Frame")
+frame:SetScript("OnEvent", function(_, event)
+  if event == "AUCTION_HOUSE_SHOW" then
+    createTab()
+    C_Timer.After(0, update)          -- the window, if open, gains its Search buttons
+  elseif event == "AUCTION_HOUSE_CLOSED" then
+    C_Timer.After(0, update)
+  elseif event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT" then
+    if waitingForNames and panel and panel:IsVisible() then queueRefresh() end
+  end
+end)
+
+ns.OnReady(function()
+  createPanel()
+  createWindow()
+  createMinimapButton()
+  for _, ev in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT" }) do
+    pcall(frame.RegisterEvent, frame, ev)
+  end
+end)

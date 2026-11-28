@@ -1,0 +1,17 @@
+## Interface: 16001
+## Title: Pattern Broker
+## Notes: Auction house price history, sales tracking and money-making patterns for WoW Forever.
+## Author: Steve
+## Version: 0.9.0
+## SavedVariables: PatternBrokerDB
+## OptionalDeps: Auctionator
+
+PatternBroker_Data.lua
+Core.lua
+Scan.lua
+Mail.lua
+Trades.lua
+Professions.lua
+Tooltip.lua
+Commands.lua
+Deals.lua

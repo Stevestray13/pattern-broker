@@ -1,0 +1,151 @@
+-- Pattern Broker: slash commands. /pb or /patternbroker
+local ADDON, ns = ...
+
+local function count(t) local n = 0; for _ in pairs(t) do n = n + 1 end; return n end
+local record                                     -- the track record, below
+
+local function status()
+  local data = PatternBroker_Official
+  if type(data) == "table" and data.houses then
+    for kind, house in pairs(data.houses) do
+      ns.Print(string.format("Official prices for %s: %d items, snapshot %s.", kind, count(house.items or {}), ns.Ago(house.snapshot)))
+    end
+  else
+    ns.Print("No official prices yet. Run the companion script, then /reload.")
+  end
+  for key, house in pairs(ns.db.houses) do
+    ns.Print(string.format("Your own observations at %s: %d items.", key, count(house.items)))
+  end
+  ns.Print(string.format("Auction mails logged: %d. Last full scan: %s.", #ns.db.sales, ns.Ago(ns.db.lastFullScan)))
+  for subject in pairs(ns.db.unknownMail) do ns.Print("Auction mail not recognised: " .. subject) end
+  local profs = {}
+  for id, rank in pairs(ns.MyProfessions and ns.MyProfessions() or {}) do
+    profs[#profs + 1] = string.format("%s %d", ns.PROFESSION_NAMES[id] or tostring(id), rank)
+  end
+  ns.Print("Professions seen: " .. (#profs > 0 and table.concat(profs, ", ") or "none") .. ".")
+  local lv = type(data) == "table" and data.levels and data.levels[UnitFactionGroup("player")]
+  if lv then
+    local parts = {}
+    for _, b in ipairs(lv[2] or {}) do
+      if math.abs(b[4]) >= 100 then
+        parts[#parts + 1] = string.format("levels %d-%d %s", b[1] * 10 + 1, b[1] * 10 + 10, ns.Percent(b[4] / 1000))
+      end
+    end
+    ns.Print(string.format("Sales lately: %s overall%s.", ns.Percent(lv[1] / 1000),
+      #parts > 0 and ("; share of sales " .. table.concat(parts, ", ")) or ""))
+  end
+  record(true)
+end
+
+local function deals()
+  local data = PatternBroker_Official
+  local kind = UnitFactionGroup("player")
+  local list = type(data) == "table" and data.deals and data.deals[kind]
+  if not list or #list == 0 then
+    ns.Print("No deals in the latest data. The companion needs 3 days of prices and 6 watched hours of sales first.")
+    return
+  end
+  ns.Print(string.format("Top deals at the %s auction house (from the companion, %s):", kind, ns.Ago(data.generated)))
+  for i = 1, math.min(10, #list) do
+    local d = list[i]
+    -- d = { itemID, name, lowest, cautious resale price, units to buy, expected profit, confidence }
+    ns.Print(string.format("%d. %s (%s) - %s, sell for about %s, buy %d, profit about %s, confidence %d",
+      i, d[2] or ns.ItemName(d[1]) or ("item " .. d[1]), d[8] or "Dip", ns.Money(d[3]), ns.Money(d[4]), d[5] or 0,
+      ns.Money(d[6]), d[7] or 0))
+  end
+end
+
+-- record[kind] = { {reason, checked, came true, average share of expected profit, confidence factor} (per mille) }
+record = function(summaryOnly)
+  local data = PatternBroker_Official
+  local kind = UnitFactionGroup("player")
+  local rows = type(data) == "table" and data.record and data.record[kind]
+  if not rows or #rows == 0 then
+    if not summaryOnly then
+      ns.Print("No track record yet. Each suggestion is checked once its time is up (about 2 days), so the first results come in a couple of days after the companion starts.")
+    end
+    return
+  end
+  local n, hits = 0, 0
+  for _, r in ipairs(rows) do n = n + r[2]; hits = hits + r[3] end
+  if summaryOnly then
+    ns.Print(string.format("Learning: %d earlier suggestions checked at %s, %d came true (%d%%). /pb record for more.",
+      n, kind, hits, math.floor(hits / n * 100 + 0.5)))
+    return
+  end
+  table.sort(rows, function(a, b) return a[2] > b[2] end)
+  ns.Print(string.format("Track record at the %s auction house (earlier suggestions, checked once their time was up):", kind))
+  for _, r in ipairs(rows) do
+    ns.Print(string.format("%s: %d of %d came true (%d%%), on average %d%% of the expected profit; confidence x%.2f%s",
+      r[1], r[3], r[2], math.floor(r[3] / r[2] * 100 + 0.5), math.floor(r[4] / 10 + 0.5), r[5] / 1000,
+      r[2] < 3 and " (too few to use yet)" or ""))
+    if (r[6] or 0) > 0 then
+      ns.Print(string.format("    your trades: %d of %d made money, %s%s", r[7] or 0, r[6], (r[8] or 0) < 0 and "-" or "+",
+        ns.Money(math.abs(r[8] or 0))))
+    end
+  end
+end
+
+local function trades()
+  local by, all = ns.TradeTotals()
+  if all.taken == 0 then
+    ns.Print("No trades tracked yet. Purchases at the auction house are tracked until they sell; right-click a deal for one the addon missed.")
+    return
+  end
+  local done = all.doneProfit or 0
+  ns.Print(string.format("Your trades: %d taken, %d finished, %d made money, %s%s so far.%s",
+    all.taken, all.closed, all.won, all.profit < 0 and "-" or "+", ns.Money(math.abs(all.profit)),
+    all.closed > 0 and string.format(" Finished ones made %s%s against %s expected.", done < 0 and "-" or "",
+      ns.Money(math.abs(done)), ns.Money(all.expected)) or ""))
+  for why, r in pairs(by) do
+    ns.Print(string.format("  %s: %d taken, %d finished, %d made money, %s%s", why, r.taken, r.closed, r.won,
+      r.profit < 0 and "-" or "+", ns.Money(math.abs(r.profit))))
+  end
+  ns.Print("The My trades button in the Deals window lists each one.")
+end
+
+local function sales()
+  local n = #ns.db.sales
+  if n == 0 then ns.Print("No auction mail logged yet. Open your mailbox."); return end
+  ns.Print("Latest auction mail:")
+  for i = n, math.max(1, n - 9), -1 do
+    local s = ns.db.sales[i]
+    ns.Print(string.format("%s %s x%d %s (%s%s)", s.kind, s.item or "?", s.qty or 1, ns.Money(s.amount),
+      s.approx and "seen " or "", ns.Ago(s.t)))
+  end
+end
+
+local function help()
+  ns.Print("/pb status - what data is loaded")
+  ns.Print("/pb scan - full auction house scan (at the auction house)")
+  ns.Print("/pb deals - open or close the Deals window (works anywhere)")
+  ns.Print("/pb weekend - how prices change at the weekend")
+  ns.Print("/pb floors - price floors: big piles of stock, the next price up and how soon they could go")
+  ns.Print("/pb list - top 10 deals in chat")
+  ns.Print("/pb sales - your latest sales, purchases and expiries")
+  ns.Print("/pb record - how earlier suggestions turned out, per reason")
+  ns.Print("/pb trades - your own trades: bought, sold, profit")
+  ns.Print("/pb minimap - show or hide the minimap button")
+  ns.Print("At the auction house, Deals is also a tab at the bottom.")
+end
+
+SLASH_PATTERNBROKER1 = "/pb"
+SLASH_PATTERNBROKER2 = "/patternbroker"
+SlashCmdList.PATTERNBROKER = function(msg)
+  local cmd = (msg or ""):lower():match("^%s*(%S*)")
+  if cmd == "scan" then ns.StartFullScan()
+  elseif cmd == "status" then status()
+  elseif cmd == "deals" then
+    if ns.ToggleDealsWindow then ns.ToggleDealsWindow() else deals() end
+  elseif cmd == "weekend" then
+    if ns.ShowWeekend then ns.ShowWeekend() end
+  elseif cmd == "floors" or cmd == "floor" then
+    if ns.ShowView then ns.ShowView("floors") end
+  elseif cmd == "list" then deals()
+  elseif cmd == "minimap" then
+    if ns.ToggleMinimapButton then ns.ToggleMinimapButton() end
+  elseif cmd == "sales" then sales()
+  elseif cmd == "record" then record()
+  elseif cmd == "trades" or cmd == "trade" then trades()
+  else help() end
+end

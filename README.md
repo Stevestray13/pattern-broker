@@ -1,0 +1,237 @@
+# Pattern Broker 0.9 – WoW Forever auction house helper
+
+- **Phone app**: deals, rising and falling prices, item charts and your watchlist, on iPhone or Android.
+- **Phone alerts**: a notification when a watched item drops under your target or a good deal appears.
+- **Cloud updater**: GitHub downloads Blizzard's official prices every hour for free, so your PC can stay off.
+- **In-game addon**: prices on tooltips, a Deals window (`/pb deals`, the minimap button or the auction house tab),
+  and your own sales from the mailbox.
+
+Nothing ever buys or sells for you: every purchase is your own click in game.
+
+---
+
+## Part 1 – The addon (5 minutes)
+
+1. Copy the `PatternBroker` folder into `World of Warcraft\_forever_\Interface\AddOns\`.
+2. Start the game. On the character screen click **AddOns**, tick **Pattern Broker** (and **Load out of date AddOns** if it asks).
+3. Log in and type `/pb` to see the commands.
+
+## Part 2 – The cloud updater and phone app (about 20 minutes, easiest on a PC)
+
+### A. Get a Blizzard API key
+1. Go to https://develop.battle.net and sign in with your Battle.net account.
+2. Open **API Access** → **Create Client**. Any name; redirect URL `http://localhost`. Save.
+3. Keep the page open: you need the **Client ID** and **Client Secret** in step C.
+
+### B. Make your GitHub repository
+1. Create a free account at https://github.com.
+2. Click **+** (top right) → **New repository**. Name it `pattern-broker`, choose **Public**, click **Create repository**.
+   (Public is needed for free hourly runs and the free website. Your API secret stays hidden; only prices are public.)
+3. On the new repository page click **uploading an existing file**.
+4. Open the unzipped `pattern-broker` folder on your PC, select its contents (including the `.github`
+   folder) and drag them onto the upload page. Click **Commit changes**.
+   **Never upload `companion\config.ini`**: it holds your API secret, and the repository is public. Leave out
+   `companion\pattern_broker_history.sqlite` too. If you have used the PC companion in this folder, upload from a
+   freshly unzipped copy instead.
+5. Check that the file `.github/workflows/update-prices.yml` is listed in your repository. If the `.github`
+   folder didn't upload: **Add file → Create new file**, type `.github/workflows/update-prices.yml` as the name,
+   paste in the contents of that file from the zip, and commit.
+
+### C. Add your settings
+In your repository go to **Settings → Secrets and variables → Actions**.
+
+**Secrets** tab → **New repository secret**, add two:
+
+| Name | Value |
+| --- | --- |
+| `BNET_CLIENT_ID` | your Client ID from step A |
+| `BNET_CLIENT_SECRET` | your Client Secret from step A |
+
+**Variables** tab → **New repository variable**:
+
+| Name | Value |
+| --- | --- |
+| `NTFY_TOPIC` | a private alert name that's hard to guess, e.g. `stray-broker-k7m2q9` |
+| `REGION` | `eu` (optional; `eu` is the default) |
+| `ALERT_MIN_PROFIT_GOLD` | optional: only alert deals worth at least this much gold (default `5`) |
+
+### D. Turn on the website
+**Settings → Pages** → under **Source** choose **GitHub Actions**.
+
+### E. First run and picking your auction house
+1. Open the **Actions** tab. If GitHub asks, click **I understand my workflows, go ahead and enable them**.
+2. Click **Update prices** → **Run workflow** → **Run workflow**. Wait 3–5 minutes until it shows a green tick.
+3. On your phone open `https://YOUR-GITHUB-NAME.github.io/pattern-broker/`.
+   It shows the 15 WoW Forever auction houses with how many listings each has.
+4. Back in **Settings → Secrets and variables → Actions → Variables**, add `HOUSES` with your Horde house
+   and (optionally) Blackwater, e.g. `Horde=114,Blackwater=117`. Pick the busiest Horde house, then compare a
+   couple of prices with the game to make sure it's yours.
+5. Run the workflow again (step 2). From now on it runs by itself every hour.
+
+### F. Put the app on your phone
+- **iPhone**: open the page in Safari → **Share** → **Add to Home Screen**.
+- **Android**: open the page in Chrome → **⋮ menu** → **Add to home screen** (or **Install app**).
+
+### G. Phone alerts
+1. Install the free **ntfy** app (App Store or Google Play).
+2. Tap **+** and subscribe to the same topic name you used for `NTFY_TOPIC`.
+3. To watch items, edit `watchlist.json` in your repository (open it, click the pencil icon), for example:
+
+   ```json
+   [
+     {"item": 4304, "house": "Horde", "below_gold": 0.04},
+     {"item": 8170, "house": "Horde", "below_gold": 0.06}
+   ]
+   ```
+
+   `item` is the number in the item's Wowhead Forever link; `below_gold` is your target in gold
+   (0.04 = 4 silver). You'll get one alert per item per day when the lowest price drops under it.
+
+### H. Get the prices into the game
+1. Open `pc\update_prices.bat` in Notepad. Set `SITE` to your page address and check `ADDON` points at your
+   addon folder. Save.
+2. Double-click it before you play (or put a shortcut in `shell:startup` to run it when Windows starts).
+3. If WoW is already open, type `/reload`.
+
+---
+
+## How long until it's useful?
+
+| After | You get |
+| --- | --- |
+| 1 hour | Current prices on the phone and in tooltips |
+| 6 watched hours | Sell-rate estimates |
+| 3 days, with 6 watched hours | Deals (strict at first; confidence grows with history) |
+| 3–14 days | Rising and falling items |
+| A weekend with weekdays on both sides | Weekend view: which items are dearer or cheaper at the weekend |
+| 14 days or more | Best day to buy and sell each item (needs two nearly full days of each weekday) |
+
+An hour is "watched" when there is a snapshot both before and after it. Hours when the PC is off aren't watched:
+the prices are simply missing, and sales in those hours count as none.
+
+## Good to know
+
+- Blizzard hasn't officially documented the WoW Forever auction API yet. This uses the paths the developer
+  community found working since 6 November 2026; if Blizzard changes them, the updater will need a fix.
+- GitHub's hourly runs can start a few minutes late when GitHub is busy.
+- GitHub pauses scheduled runs in a repository with no activity for 60 days. The updater saves data every
+  hour, which should count as activity, but if updates stop, open **Actions** and re-enable the workflow.
+- "Sells per day" is an estimate from listings that vanish between hourly snapshots. Listings that may have
+  expired, that had cheaper ones left behind, or that were reposted are left out, but some cancelled auctions
+  still count, and unwatched hours are missed.
+- Deals are short dips only: at least 30% under a cautious resale price, not steadily falling, not often that
+  cheap, and no more cheap stock than sells in about 2 days. Random-suffix gear ("of the Monkey") is left out.
+- Your own sales come from the mailbox. Amounts are what the mail says, but the sale time of some stackable items
+  isn't known, and mail you take before the addon sees it isn't logged. `/pb sales` shows those times as "seen".
+- WoW Forever has no realm names, so prices are kept per server number from your character's ID.
+- Blackwater (the goblin-town auction house) takes 15% of a sale instead of 5%; deal profits allow for that.
+
+## Weekend vs weekdays
+
+`/pb weekend` (or the Weekend button in the Deals window) shows how prices, units listed and sales change at the
+weekend; item tooltips show it too. On the PC, `python pattern_broker_companion.py weekend` prints a report.
+
+- The weekend is Saturday and Sunday in EU server time (Central European Time), whatever your PC's clock says.
+- Each weekend is compared with the weekdays just before and after it, and only at the same hours of the day,
+  so a price that is rising or falling anyway, or a PC that runs at different hours on weekdays, doesn't skew it.
+- Only steady items with at least 20 units listed are compared; random-suffix gear is left out.
+- Until a weekend has weekdays on both sides, only an overall figure is shown, marked as an early look. An item
+  with "every" in the Weekends column went the same way on every weekend seen; one weekend is not a pattern.
+- Sales are compared only from hours the companion watched, so leave it running at the weekend.
+
+## The deal finder
+
+The Deals list weighs everything below for every item and lists the best buying chances. The **Why** column gives
+the main reason ("+2" means two more agree); **click a row** for all the reasons, warnings and your own sales.
+
+| Why | What it means |
+| --- | --- |
+| Vendor | A merchant pays more than it's listed for: buy and sell it to any merchant. |
+| Dip | A short dip: at least 30% under its usual price, not simply falling. |
+| Sell at Blackwater / Horde | Clearly cheaper here than at the other auction house, after that house's cut (1 day of its sales at most). |
+| Floor flip | Buy what's listed well under a price floor and relist just under the floor. |
+| Buy the floor | A small floor with little above it that sells out within 2 days: buy it and relist at the next price. |
+| Supply falling | Fewer new listings than before while sales hold up, or stock at half its usual level: the price usually rises. |
+| Time of day | Usually cheaper at this hour (server time); sell it at the dearer hour. |
+| Weekend rise | Usually dearer at the weekend: buy on a weekday, sell on Saturday or Sunday. |
+| Levelling demand | Items for its level band take a growing share of all sales as players level up, and it sells faster. |
+| Craft | Materials bought now cost clearly less than the item sells for (your professions only). |
+
+- **New listings** are counted every hour (units put up since the last snapshot), compared with the days before,
+  and at the weekend against weekdays. More stock arriving than usual is a warning and lowers the confidence.
+- **Professions:** the addon reads your character's professions, and the recipes you know when you open a
+  profession window. "Craft (check)" means open that window once; "Craft (learn it)" means you have the
+  profession but not the recipe. All about 2,300 recipes come from Blizzard, downloaded every two weeks; materials
+  sold by merchants (threads, vials, flux, salt, dyes) count at their merchant price when that is cheaper.
+- **Players levelling:** Blizzard doesn't publish player numbers (new players or players online), so the auction
+  house is the measure: each level band's share of all sales over the last 3 days against the 11 days before.
+  `/pb status` shows it.
+- Never more than about 2 days of sales is suggested, and the slower signals (supply, time of day, weekend,
+  levelling) are only used for steady items with at least 20 listed and have lower confidence: they wait for a rise.
+- `python pattern_broker_companion.py items` looks up every item and recipe at once (it otherwise happens
+  gradually, up to 1,500 items an hour).
+
+## Learning from results
+
+Every suggestion is written down and checked once its time is up: 2 days (1 for time of day, 3 for supply
+falling, 4 for levelling demand, until Sunday night for weekend rise). It **came true** if, where it would be sold,
+the lowest price stayed at the resale price for at least two hourly snapshots while at least half as many sold as
+it said to buy. Otherwise the profit counts at the price the item mostly had instead, and at most half of it.
+
+- Each reason builds a track record per auction house, and per item. A new suggestion's confidence becomes how
+  often similar ones came true: reasons that work rise up the list, ones that don't sink. The **Why** panel says
+  so, e.g. "Sell at Horde suggestions at Blackwater reached their price 130 of 162 times".
+- Early results are blended with the app's own estimate (about 8 results before the record outweighs it), and a
+  result 2 weeks old counts half, because the market changes as the game ages.
+- On first start, the companion replays the saved history (every 6 hours, as if it were then) for a head start.
+  Past listings aren't kept, so those use the lowest price only (no floors) and count half.
+  `python pattern_broker_companion.py learn` replays it again.
+- If the PC was off for most of a suggestion's time, it is left out ("not enough data").
+- `/pb record` in game, or `python pattern_broker_companion.py record` on the PC, shows the track record.
+- Your own trades count too (see below), each as much as 3 automatic checks. Your purchases can change the
+  market, so a strong record is still no guarantee.
+
+## Your trades
+
+When you buy at the auction house, the addon tracks the purchase until it sells. It sees purchases made through
+Auctionator too, and "Auction won" mail is the backup. A purchase of something on the deals list is tied to that
+deal: its reason, resale price, expected profit and where to sell it (e.g. Blackwater).
+
+- **My trades** (a button in the Deals window) lists each trade: bought, paid each, sold, got each after the
+  cut, profit so far and status. Click a row for the details: listings, deposits, sales and the expected profit.
+- Listings are noted with their deposit. Sales come from "Auction successful" mail (open your mailbox), matched
+  to your oldest units of that item first. Expired or cancelled listings lose their deposit.
+- Bought something the addon didn't notice? **Right-click the deal** and type how many (`20`), or how many and
+  the price in gold each (`20@1.05`). Right-click a trade to stop tracking it.
+- `/pb trades` gives the totals per reason. Shift-click a row at the auction house to search for it in the
+  Buy tab.
+- The PC companion reads your trades from the addon's saved data, which WoW writes when you `/reload` or log
+  out. The cloud version can't see them.
+
+## Trips to the other auction house
+
+A "Sell at Blackwater" (or "Sell at Horde") deal checks the volume there: how many sell a day, whether sales
+held up in the last day, how many are listed there at or under your price, and (from 0.9 on, once 12 watched
+hours have it) how many sold at your price or above. It never suggests more than one day of those sales, or
+half of what's listed there. If your units would sell within 12 hours it says **(quick)** in the Why column;
+slow ones lose confidence. Sales are only seen in hours the companion watched, so leave it running.
+
+## Price floors
+
+`/pb floors` (or the Floors button in the Deals window) lists items with a price floor: a price where far more units
+are listed than just above it, e.g. 3,000 at 9s 99c with a few dozen cheaper and little more until 20s. Tooltips
+show it too. On the PC, `python pattern_broker_companion.py floors` prints a report.
+
+- **Floor**: the price (within 1%) with the most units. It needs at least 50 units and a quarter of everything
+  listed, more than all the cheaper units together, and no more than half as much again within 20% above it.
+- **Then / Jump**: the next price where real stock sits (5% of the floor's units). If the floor is bought out,
+  that becomes the lowest price.
+- **Clears in**: how long today's sales would take to use up the floor and everything cheaper. A short time with
+  a big jump behind it is shown in yellow: the price could rise soon, unless sellers keep restocking.
+- **Flip**: buy what is listed at least 5% under the floor and relist 1c under it. It's only shown when the floor
+  is not above the usual price and those units sell in about 2 days. Someone can still undercut you.
+- It uses the latest hourly data only, so a floor can be gone by the time you look.
+
+## Prefer to run it on your PC instead?
+The `companion` folder is the PC-only version from 0.1: see the comments at the top of
+`companion/pattern_broker_companion.py` and `companion/config.example.ini`.

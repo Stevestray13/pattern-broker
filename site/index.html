@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14110d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Pattern Broker">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<title>Pattern Broker</title>
+<style>
+  :root {
+    --bg: #14110d; --panel: #1f1a14; --panel2: #2a231b; --line: #3a3026;
+    --ink: #f1e9dc; --muted: #a99a85; --gold: #e8b64c; --silver: #c9cdd2; --copper: #c97a45;
+    --good: #6cc48a; --bad: #e0705f; --accent: #e8b64c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg);
+    padding: calc(env(safe-area-inset-top) + 12px) 16px 8px; border-bottom: 1px solid var(--line); }
+  .top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
+  h1 span { color: var(--gold); }
+  .updated { color: var(--muted); font-size: 12px; text-align: right; }
+  .row { display: flex; gap: 8px; margin-top: 10px; overflow-x: auto; }
+  .pill { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px;
+    padding: 6px 14px; font-size: 14px; white-space: nowrap; cursor: pointer; }
+  .pill.on { background: var(--gold); color: #1a1206; border-color: var(--gold); font-weight: 600; }
+  nav { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
+    background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
+  nav button { background: none; border: 0; color: var(--muted); padding: 10px 0 12px; font-size: 12px; cursor: pointer; }
+  nav button b { display: block; font-size: 18px; margin-bottom: 2px; }
+  nav button.on { color: var(--gold); }
+  main { padding: 12px 12px 96px; max-width: 640px; margin: 0 auto; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+    margin-bottom: 10px; cursor: pointer; }
+  .card .name { font-weight: 600; font-size: 15px; }
+  .card .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .card .line { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .big { font-size: 17px; font-weight: 600; }
+  .good { color: var(--good); } .bad { color: var(--bad); }
+  .conf { height: 4px; background: var(--panel2); border-radius: 4px; margin-top: 8px; overflow: hidden; }
+  .conf i { display: block; height: 100%; background: var(--gold); }
+  .g { color: var(--gold); } .s { color: var(--silver); } .c { color: var(--copper); }
+  .empty { color: var(--muted); text-align: center; padding: 40px 16px; }
+  .section { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .8px; margin: 16px 4px 8px; }
+  input[type=search] { width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--ink); font-size: 16px; margin-bottom: 12px; }
+  .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 10; display: none; }
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 11; background: var(--panel); border-radius: 18px 18px 0 0;
+    padding: 16px 18px calc(24px + env(safe-area-inset-bottom)); max-height: 85vh; overflow-y: auto;
+    transform: translateY(100%); transition: transform .2s ease; max-width: 640px; margin: 0 auto; }
+  .sheet.open { transform: none; }
+  .sheet h2 { margin: 4px 0 2px; font-size: 19px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; }
+  .stat { background: var(--panel2); border-radius: 10px; padding: 10px 12px; }
+  .stat .k { color: var(--muted); font-size: 12px; }
+  .stat .v { font-size: 15px; font-weight: 600; margin-top: 2px; }
+  .chart { background: var(--panel2); border-radius: 10px; padding: 10px; }
+  .chart svg { width: 100%; height: 120px; display: block; }
+  a { color: var(--gold); }
+  .btn { display: inline-block; margin-top: 14px; padding: 10px 14px; border-radius: 10px; background: var(--panel2);
+    color: var(--ink); text-decoration: none; border: 1px solid var(--line); }
+  .grab { width: 40px; height: 4px; background: var(--line); border-radius: 4px; margin: 0 auto 10px; }
+  code { background: var(--panel2); padding: 2px 6px; border-radius: 6px; }
+  ol li { margin-bottom: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top"><h1>Pattern <span>Broker</span></h1><div class="updated" id="updated">Loading…</div></div>
+  <div class="row" id="houses"></div>
+</header>
+<main id="main"><div class="empty">Loading prices…</div></main>
+<nav id="nav">
+  <button data-tab="deals" class="on"><b>💰</b>Deals</button>
+  <button data-tab="movers"><b>📈</b>Movers</button>
+  <button data-tab="watch"><b>🔔</b>Watchlist</button>
+  <button data-tab="search"><b>🔍</b>Search</button>
+</nav>
+<div class="sheet-bg" id="sheetBg"></div>
+<div class="sheet" id="sheet"></div>
+
+<script>
+const state = { data: null, house: null, tab: "deals", query: "" };
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+};
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function money(c) {
+  if (c == null) return "–";
+  c = Math.round(c);
+  const g = Math.floor(c / 10000), s = Math.floor((c % 10000) / 100), cp = c % 100;
+  if (g) return `<span class="g">${g.toLocaleString()}g</span> <span class="s">${String(s).padStart(2, "0")}s</span>`;
+  if (s) return `<span class="s">${s}s</span> <span class="c">${String(cp).padStart(2, "0")}c</span>`;
+  return `<span class="c">${cp}c</span>`;
+}
+function ago(t) {
+  const d = Date.now() / 1000 - t;
+  if (d < 90) return "just now";
+  if (d < 5400) return `${Math.round(d / 60)} min ago`;
+  if (d < 172800) return `${Math.round(d / 3600)} h ago`;
+  return `${Math.round(d / 86400)} days ago`;
+}
+const nameOf = id => (state.data.names && state.data.names[id]) || `Item ${id}`;
+const items = () => (state.data.houses[state.house] || {}).items || {};
+// item row = [lowest, market, units, avg14, avg3, soldPerDay, sellDay, buyDay, spark]
+function trend(r) {
+  if (!r[3] || !r[4]) return null;
+  return (r[4] - r[3]) / r[3];
+}
+function pct(x) { return `${x > 0 ? "+" : ""}${Math.round(x * 100)}%`; }
+
+async function load() {
+  try {
+    const res = await fetch(`data.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(res.status);
+    state.data = await res.json();
+  } catch (e) {
+    $("main").innerHTML = `<div class="empty">Couldn't load prices yet. The first hourly update may still be running.<br><br>
+      <button class="pill" onclick="load()">Try again</button></div>`;
+    $("updated").textContent = "";
+    return;
+  }
+  if (state.data.setup) return renderSetup();
+  const kinds = Object.keys(state.data.houses);
+  state.house = kinds.includes(store.get("pb.house")) ? store.get("pb.house") : (kinds.includes("Horde") ? "Horde" : kinds[0]);
+  renderHouses();
+  render();
+}
+
+function renderHouses() {
+  const kinds = Object.keys(state.data.houses);
+  $("houses").innerHTML = kinds.map(k => `<button class="pill ${k === state.house ? "on" : ""}" data-h="${esc(k)}">${esc(k)}</button>`).join("")
+    + `<button class="pill" onclick="load()">↻ Refresh</button>`;
+  $("houses").querySelectorAll("[data-h]").forEach(b => b.onclick = () => {
+    state.house = b.dataset.h; store.set("pb.house", state.house); renderHouses(); render();
+  });
+  const h = state.data.houses[state.house];
+  $("updated").innerHTML = h ? `Prices ${ago(h.snapshot)}<br>${Object.keys(h.items).length.toLocaleString()} items` : "";
+}
+
+function card(id, right, sub, extra = "") {
+  return `<div class="card" data-id="${id}"><div class="line"><div class="name">${esc(nameOf(id))}</div><div class="big">${right}</div></div>
+    <div class="sub">${sub}</div>${extra}</div>`;
+}
+
+function render() {
+  const m = $("main");
+  const it = items();
+  if (state.tab === "deals") {
+    const deals = (state.data.deals || {})[state.house] || [];
+    m.innerHTML = deals.length ? `<div class="section">Buying chances right now</div>` + deals.map(([id, low, usual, units, profit, conf, why, reasons]) =>
+      card(id, `<span class="good">+${money(profit)}</span>`,
+        `${esc(why || "Deal")} · ${money(low)} → ${money(usual)} · buy ${units}`,
+        `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`
+        + ((reasons || []).length ? `<details><summary class="sub">Why</summary>${reasons.map(r => `<div class="sub">${esc(r)}</div>`).join("")}</details>` : ""))).join("")
+      : `<div class="empty">No deals right now.<br>Deals need 3 days of prices and 6 hours of watched sales, and only show short dips on items that sell at least once a day.</div>`;
+  } else if (state.tab === "movers") {
+    const rows = Object.entries(it).filter(([, r]) => r[5] >= 1 && trend(r) != null && Math.abs(trend(r)) >= 0.1);
+    const up = rows.filter(([, r]) => trend(r) > 0).sort((a, b) => trend(b[1]) - trend(a[1])).slice(0, 20);
+    const down = rows.filter(([, r]) => trend(r) < 0).sort((a, b) => trend(a[1]) - trend(b[1])).slice(0, 20);
+    const list = (arr, cls) => arr.map(([id, r]) => card(id, `<span class="${cls}">${pct(trend(r))}</span>`,
+      `${money(r[1])} now · 14-day ${money(r[3])} · sells ${r[5]}/day`)).join("");
+    m.innerHTML = rows.length
+      ? `<div class="section">Rising – good time to sell</div>${list(up, "good") || '<div class="sub">None</div>'}
+         <div class="section">Falling – wait, or buy to hold</div>${list(down, "bad") || '<div class="sub">None</div>'}`
+      : `<div class="empty">Movers show once there are a few days of history.</div>`;
+  } else if (state.tab === "watch") {
+    const wl = (state.data.watchlist || []).filter(w => (w.house || "Horde") === state.house);
+    m.innerHTML = wl.length ? wl.map(w => {
+      const r = it[w.item]; const target = Math.round((w.below_gold || 0) * 10000);
+      const hit = r && target && r[0] <= target;
+      return card(w.item, r ? `<span class="${hit ? "good" : ""}">${money(r[0])}</span>` : "not listed",
+        `Target ${money(target)}${hit ? " · <span class='good'>under target!</span>" : ""}`);
+    }).join("") : `<div class="empty">Your watchlist is empty.<br><br>Add items in <code>watchlist.json</code> in your GitHub repository, for example:<br><br>
+      <code>[{"item": 4304, "house": "Horde", "below_gold": 0.04}]</code><br><br>You'll get a phone alert when the lowest price drops under your target.</div>`;
+  } else {
+    m.innerHTML = `<input type="search" id="q" placeholder="Search items (name or ID)" value="${esc(state.query)}" autocomplete="off"><div id="results"></div>`;
+    const q = $("q");
+    q.oninput = () => { state.query = q.value; renderResults(); };
+    renderResults();
+  }
+  m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+}
+
+function renderResults() {
+  const it = items(), q = state.query.trim().toLowerCase();
+  let rows = Object.entries(it);
+  if (q) rows = rows.filter(([id]) => id === q || nameOf(id).toLowerCase().includes(q));
+  rows.sort((a, b) => (b[1][5] || 0) - (a[1][5] || 0) || b[1][2] - a[1][2]);
+  const shown = rows.slice(0, 60);
+  $("results").innerHTML = (q ? "" : `<div class="section">Best sellers</div>`) + (shown.length ? shown.map(([id, r]) =>
+    card(id, money(r[1]), `lowest ${money(r[0])} · ${r[2].toLocaleString()} listed${r[5] ? ` · sells ${r[5]}/day` : ""}`)).join("")
+    : `<div class="empty">Nothing found.</div>`);
+  $("results").querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+}
+
+function spark(points) {
+  if (!points || points.length < 2) return `<div class="sub">Price history builds up over the next days.</div>`;
+  const w = 320, h = 110, pad = 8, lo = Math.min(...points), hi = Math.max(...points), span = hi - lo || 1;
+  const x = i => pad + i * (w - 2 * pad) / (points.length - 1), y = v => h - pad - (v - lo) / span * (h - 2 * pad);
+  const d = points.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join("");
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><path d="${d}" fill="none" stroke="var(--gold)" stroke-width="2"/>
+    <circle cx="${x(points.length - 1)}" cy="${y(points.at(-1))}" r="3.5" fill="var(--gold)"/></svg>
+    <div class="line sub" style="display:flex;justify-content:space-between"><span>${points.length} days ago</span><span>high ${money(hi)} · low ${money(lo)}</span><span>today</span></div>`;
+}
+
+function openItem(id) {
+  const r = items()[id]; if (!r) return;
+  const t = trend(r);
+  const other = Object.keys(state.data.houses).filter(k => k !== state.house)
+    .map(k => { const o = state.data.houses[k].items[id]; return o ? `<div class="stat"><div class="k">${esc(k)} market</div><div class="v">${money(o[1])}</div></div>` : ""; }).join("");
+  $("sheet").innerHTML = `<div class="grab"></div><h2>${esc(nameOf(id))}</h2><div class="sub">${esc(state.house)} auction house · item ${id}</div>
+    <div class="grid">
+      <div class="stat"><div class="k">Market now</div><div class="v">${money(r[1])}</div></div>
+      <div class="stat"><div class="k">Lowest listed</div><div class="v">${money(r[0])}</div></div>
+      <div class="stat"><div class="k">14-day average</div><div class="v">${money(r[3])}</div></div>
+      <div class="stat"><div class="k">Trend (3 vs 14 days)</div><div class="v ${t > 0 ? "good" : t < 0 ? "bad" : ""}">${t == null ? "–" : pct(t)}</div></div>
+      <div class="stat"><div class="k">Listed</div><div class="v">${r[2].toLocaleString()}</div></div>
+      <div class="stat"><div class="k">Sells per day (est.)</div><div class="v">${r[5] || "–"}</div></div>
+      <div class="stat"><div class="k">Best day to sell</div><div class="v">${r[6] || "needs 14 days"}</div></div>
+      <div class="stat"><div class="k">Best day to buy</div><div class="v">${r[7] || "needs 14 days"}</div></div>
+      ${other}
+    </div>
+    <div class="chart">${spark(r[8])}</div>
+    <a class="btn" href="https://www.wowhead.com/forever/item=${id}" target="_blank" rel="noopener">Open on Wowhead</a>`;
+  $("sheet").classList.add("open"); $("sheetBg").style.display = "block";
+}
+function closeItem() { $("sheet").classList.remove("open"); $("sheetBg").style.display = "none"; }
+$("sheetBg").onclick = closeItem;
+
+function renderSetup() {
+  const list = (state.data.houseList || []).slice().sort((a, b) => b.listings - a.listings);
+  $("updated").textContent = "Setup";
+  $("houses").innerHTML = "";
+  $("main").innerHTML = `<div class="card" style="cursor:default"><div class="name">Almost there: pick your auction house</div>
+    <ol class="sub"><li>Find the busiest <b>Horde</b> house below (and Blackwater, if you use it).</li>
+    <li>In your GitHub repository go to <b>Settings › Secrets and variables › Actions › Variables</b> and add
+    <code>HOUSES</code> with a value like <code>Horde=114,Blackwater=117</code>.</li>
+    <li>Go to <b>Actions › Update prices › Run workflow</b>. Prices appear here in a few minutes.</li></ol></div>
+    <div class="section">Auction houses (${esc((state.data.region || "").toUpperCase())})</div>` +
+    list.map(h => `<div class="card" style="cursor:default"><div class="line"><div class="name">${esc(h.name)}</div><div class="big">${h.id}</div></div>
+      <div class="sub">${h.listings.toLocaleString()} listings</div></div>`).join("");
+}
+
+$("nav").querySelectorAll("button").forEach(b => b.onclick = () => {
+  state.tab = b.dataset.tab;
+  $("nav").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+  if (state.data && !state.data.setup) render();
+  window.scrollTo(0, 0);
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden && state.data) load(); });
+load();
+</script>
+</body>
+</html>
