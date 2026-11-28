@@ -93,6 +93,19 @@ In your repository go to **Settings → Secrets and variables → Actions**.
 2. Double-click it before you play (or put a shortcut in `shell:startup` to run it when Windows starts).
 3. If WoW is already open, type `/reload`.
 
+### I. While you play: track your own sales (optional, needs Python)
+The addon tracks your purchases and sales by itself. To have them also count in the track record and the
+deals' confidence (the cloud can't see your PC), run the companion in **play mode** while you play:
+
+1. In the `companion` folder copy `config.example.ini` to `config.ini`. Under `[cloud]` set
+   `repo = YOUR-GITHUB-NAME/pattern-broker`, and check `addon_folder` under `[paths]`. No Blizzard key needed.
+2. Double-click `companion\play_companion.bat` when you start playing. Every 5 minutes it takes the cloud's
+   newest prices, adds your trades (saved by the game when you `/reload` or log out) and writes the addon's file.
+   Type `/reload` to see it. Use it instead of `update_prices.bat`.
+3. Close its window when you stop playing. The cloud keeps collecting prices with your PC off.
+
+Play mode uses a copy of the cloud's history (`cloud_history.sqlite`); your old PC history is left as it was.
+
 ---
 
 ## How long until it's useful?
@@ -206,7 +219,7 @@ deal: its reason, resale price, expected profit and where to sell it (e.g. Black
 - `/pb trades` gives the totals per reason. Shift-click a row at the auction house to search for it in the
   Buy tab.
 - The PC companion reads your trades from the addon's saved data, which WoW writes when you `/reload` or log
-  out. The cloud version can't see them.
+  out. The cloud version can't see them: run the companion in play mode while you play (Part 2, step I).
 
 ## Trips to the other auction house
 
