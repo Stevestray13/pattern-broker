@@ -1,6 +1,7 @@
 -- Pattern Broker: records prices from the auction house.
 -- Passive: every search you make is saved. Active: /pb scan runs a full scan
--- (the server allows one about every 15 minutes).
+-- (the server allows one about every 15 minutes). Full scans started by other addons (Auctionator's
+-- Full Scan button) are saved too, and the latest one per house is kept for the companion to upload.
 local ADDON, ns = ...
 
 local AH = C_AuctionHouse
@@ -98,14 +99,21 @@ local function processReplicate()
     end
   end
   local items = 0
+  -- the latest full scan per house, compact, for the companion's play mode to send to the phone app
+  local kind = ns.HouseKind()
+  local latest = { t = ns.now(), kind = kind, realm = ns.RealmKey(), items = {} }
   for itemID, list in pairs(byItem) do
     local low, market, units = ns.Summarise(list)
     ns.Record(itemID, low, market, units, ns.SRC_FULLSCAN)
     ns.LearnName(itemID, names[itemID])
+    latest.items[itemID] = { low, market, units }
     items = items + 1
   end
+  ns.db.lastScans = ns.db.lastScans or {}
+  ns.db.lastScans[kind] = latest
   ns.db.lastFullScan = ns.now()
-  ns.Print(string.format("Full scan saved: %d listings, %d different items.", n, items))
+  ns.Print(string.format("Full scan saved: %d listings, %d different items. Type /reload to send it to the phone app.",
+    n, items))
 end
 
 function ns.StartFullScan()
@@ -140,6 +148,10 @@ frame:SetScript("OnEvent", function(_, event, arg1)
 end)
 
 ns.OnReady(function()
+  -- notice full scans that another addon (Auctionator) starts, not only /pb scan
+  if AH and AH.ReplicateItems and hooksecurefunc then
+    hooksecurefunc(AH, "ReplicateItems", function() scanRequested = true end)
+  end
   for _, ev in ipairs({
     "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED",
     "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",

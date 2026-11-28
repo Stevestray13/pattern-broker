@@ -11,21 +11,44 @@ local function trendWords(avg3, avg14)
   return string.format("%s %d%%", change > 0 and "up" or "down", math.floor(math.abs(change) * 100 + 0.5))
 end
 
+local function perDay(v)
+  if not v or v <= 0 then return "0" end
+  return v >= 10 and string.format("%d", math.floor(v + 0.5)) or string.format("%.1f", v)
+end
+
+-- The newest lowest price at one house: your own scan or search when it is newer than the hourly prices
+local function latest(itemID, kind)
+  local off = ns.Official(itemID, kind)
+  local loc = ns.LocalStats(itemID, ns.HouseKey(kind))
+  if loc and (not off or (loc.lastTime or 0) > (off.snapshot or 0)) then
+    return { low = loc.lastLow, units = loc.lastUnits, t = loc.lastTime, mine = true }
+  end
+  if off then return { low = off.low, units = off.units, t = off.snapshot } end
+end
+
 function ns.TooltipLines(itemID)
   local lines = {}
   local kind = UnitFactionGroup("player")
   local off = ns.Official(itemID, kind)
+  local bw = ns.Official(itemID, "Blackwater")
+  -- at a glance: newest lowest price at your faction's house and at Blackwater, and sales per day at both
+  for _, k in ipairs({ kind, "Blackwater" }) do
+    local l = k and latest(itemID, k)
+    if l then
+      lines[#lines + 1] = { string.format("%s lowest (%s%s)", k, l.mine and "your scan, " or "", ns.Ago(l.t)),
+        string.format("%s  (%d up)", ns.Money(l.low), l.units or 0) }
+    end
+  end
+  if (off and off.soldPerDay) or (bw and bw.soldPerDay) then
+    lines[#lines + 1] = { "Sold per day (estimate)", string.format("%s %s  ·  Blackwater %s", kind,
+      perDay(off and off.soldPerDay), perDay(bw and bw.soldPerDay)) }
+  end
   if off then
     lines[#lines + 1] = { string.format("Market (%s, %s)", kind, ns.Ago(off.snapshot)), ns.Money(off.market) }
-    lines[#lines + 1] = { "Lowest listed", string.format("%s  (%d up)", ns.Money(off.low), off.units or 0) }
     if off.avg14 then
       local tw = trendWords(off.avg3, off.avg14)
       local label = off.days and string.format("Usual (%d day%s)", off.days, off.days == 1 and "" or "s") or "Usual"
       lines[#lines + 1] = { label, ns.Money(off.avg14) .. (tw and ("  " .. tw) or "") }
-    end
-    if off.soldPerDay and off.soldPerDay > 0 then
-      lines[#lines + 1] = { "Sells about (estimate)", string.format("%s a day", off.soldPerDay >= 10 and
-        string.format("%d", math.floor(off.soldPerDay + 0.5)) or string.format("%.1f", off.soldPerDay)) }
     end
     if off.mixed then lines[#lines + 1] = { "Random-suffix gear", "all versions together" } end
     if off.sellDay then lines[#lines + 1] = { "Best day to sell / buy", off.sellDay .. " / " .. (off.buyDay or "?") } end
@@ -52,13 +75,8 @@ function ns.TooltipLines(itemID)
       or string.format("%d weekend%s", we.weekends, we.weekends == 1 and "" or "s")
     lines[#lines + 1] = { "At the weekend", string.format("%s  (%s)", ns.Percent(we.change), how) }
   end
-  local bw = ns.Official(itemID, "Blackwater")
   if bw and bw.market then
     lines[#lines + 1] = { "Blackwater market", ns.Money(bw.market) }
-  end
-  local loc = ns.LocalStats(itemID)
-  if loc then
-    lines[#lines + 1] = { "Your last look (" .. ns.Ago(loc.lastTime) .. ")", ns.Money(loc.lastLow) }
   end
   local sales = ns.SalesStats(itemID, ns.ItemName(itemID))
   if sales then

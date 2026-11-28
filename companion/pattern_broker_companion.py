@@ -1978,13 +1978,89 @@ def cloud_houses(cfg, repo: str) -> list[tuple[str, int]]:
     return houses
 
 
+def read_scans(cfg) -> dict:
+    """The latest full scan per house kind saved by the addon (also ones Auctionator started)."""
+    best = {}
+    for path in saved_variables(cfg):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        at = text.find('["lastScans"] = {')
+        if at < 0:
+            continue
+        try:
+            scans, _ = lua_table(text, text.index("{", at))
+        except (ValueError, IndexError) as err:
+            print(f"(couldn't read your scans from {path.name}: {err})")
+            continue
+        for kind, sc in scans.items():
+            if isinstance(sc, dict) and isinstance(sc.get("items"), dict) and int(sc.get("t") or 0) > best.get(kind, {}).get("t", 0):
+                rows = {int(i): [int(r.get(1) or 0), int(r.get(2) or 0), int(r.get(3) or 0)]
+                        for i, r in sc["items"].items() if isinstance(r, dict) and r.get(1)}
+                best[kind] = {"t": int(sc["t"]), "items": rows}
+    return best
+
+
+def github(token: str, method: str, path: str, body: dict | None = None) -> dict:
+    req = urllib.request.Request(f"https://api.github.com{path}", method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                          "User-Agent": "pattern-broker-companion"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return json.load(resp)
+
+
+def upload_live(repo: str, token: str, scans: dict):
+    """Put your latest scans on the 'live' branch as live.json, for the phone app. One commit only,
+    replaced every time, so the repository doesn't grow."""
+    payload = json.dumps({"generated": int(time.time()), "houses": scans}, separators=(",", ":")).encode()
+    blob = github(token, "POST", f"/repos/{repo}/git/blobs",
+                  {"content": base64.b64encode(payload).decode(), "encoding": "base64"})
+    tree = github(token, "POST", f"/repos/{repo}/git/trees",
+                  {"tree": [{"path": "live.json", "mode": "100644", "type": "blob", "sha": blob["sha"]}]})
+    commit = github(token, "POST", f"/repos/{repo}/git/commits",
+                    {"message": "Your latest auction house scan", "tree": tree["sha"], "parents": []})
+    try:
+        github(token, "PATCH", f"/repos/{repo}/git/refs/heads/live", {"sha": commit["sha"], "force": True})
+    except urllib.error.HTTPError as err:
+        if err.code not in (404, 422):              # 422/404: the branch doesn't exist yet
+            raise
+        github(token, "POST", f"/repos/{repo}/git/refs", {"ref": "refs/heads/live", "sha": commit["sha"]})
+
+
+def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dict:
+    """Upload scans newer than the ones already sent. Returns what has been sent now."""
+    token = cfg.get("cloud", "token", fallback="").strip()
+    scans = {k: v for k, v in read_scans(cfg).items() if k in {kind for kind, _ in houses}}
+    if not scans or all(sent.get(k) == v["t"] for k, v in scans.items()):
+        return sent
+    if not token or token.startswith("PUT_"):
+        if not sent.get("_warned"):
+            print("Found a full scan, but [cloud] token isn't set in config.ini, so it isn't sent to the phone app.")
+        return {**sent, "_warned": 1}
+    try:
+        upload_live(repo, token, scans)
+    except urllib.error.HTTPError as err:
+        hint = " Check [cloud] token in config.ini (it needs Contents: Read and write)." if err.code in (401, 403, 404) else ""
+        print(f"{datetime.now():%H:%M}  Couldn't send your scan to the phone app (GitHub said {err.code}).{hint}")
+        return sent
+    for kind, v in scans.items():
+        when = datetime.fromtimestamp(v["t"]).strftime("%H:%M")
+        if sent.get(kind) != v["t"]:
+            print(f"{datetime.now():%H:%M}  Sent your {kind} scan from {when} to the phone app "
+                  f"({len(v['items']):,} items).")
+    return {**sent, **{k: v["t"] for k, v in scans.items()}}
+
+
 def cmd_play(cfg):
     """While you play: take the cloud's prices, add your own trades from the addon, write the addon's file.
 
     Needs no Blizzard key and downloads nothing from Blizzard: the cloud updater does that. Your trades and
     sales are tracked by the addon itself; this weighs them into the track record and the deals' confidence,
     which the cloud can't do because it can't see your PC. Checks every 5 minutes for new cloud prices, and
-    for new trades saved by the game (when you /reload or log out)."""
+    every 15 seconds for new trades and full scans saved by the game (when you /reload or log out). With [cloud] token set,
+    your latest full scan (yours or Auctionator's) is sent to the phone app."""
     repo = cloud_repo(cfg)
     addon = Path(cfg.get("paths", "addon_folder"))
     if not addon.is_dir():
@@ -1992,13 +2068,20 @@ def cmd_play(cfg):
     copy = HERE / "cloud_history.sqlite"             # separate from your own PC history, which stays as it was
     houses = None
     seen_saves = None
-    print(f"Play mode: prices from github.com/{repo}, trades from your addon. Press Ctrl+C to stop.")
+    sent = {}
+    print(f"Play mode: prices from github.com/{repo}, trades and scans from your addon. Press Ctrl+C to stop.")
+    next_cloud = 0.0
     while True:
         try:
-            changed = download_cloud_history(repo, copy)
             saves = tuple((str(p), p.stat().st_mtime) for p in saved_variables(cfg))
+            changed = False
+            if time.time() >= next_cloud:
+                next_cloud = time.time() + 300
+                changed = download_cloud_history(repo, copy)
             if changed or saves != seen_saves or not (addon / "PatternBroker_Data.lua").exists():
                 houses = houses or cloud_houses(cfg, repo)
+                if saves != seen_saves:
+                    sent = send_scans(cfg, repo, houses, sent)     # first, so the phone has it quickly
                 db = open_db(copy)
                 try:
                     n = read_trades(db, cfg)
@@ -2013,8 +2096,9 @@ def cmd_play(cfg):
                 print(f"{datetime.now():%H:%M}  Addon updated: cloud prices from {when}, {n} of your trades, "
                       f"{sum(len(d) for d in deals.values())} deals. Type /reload in game to see it.")
         except (OSError, http.client.HTTPException, ValueError, sqlite3.Error) as err:   # URLError is an OSError
-            print(f"{datetime.now():%H:%M}  Problem, will retry in 5 minutes: {err}")
-        time.sleep(300)
+            print(f"{datetime.now():%H:%M}  Problem, will retry shortly: {err}")
+            next_cloud = min(next_cloud, time.time() + 300)
+        time.sleep(15)
 
 
 def main(argv: list[str]):

@@ -30,7 +30,7 @@
   .pill { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px;
     padding: 6px 14px; font-size: 14px; white-space: nowrap; cursor: pointer; }
   .pill.on { background: var(--gold); color: #1a1206; border-color: var(--gold); font-weight: 600; }
-  nav { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
+  nav { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
     background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
   nav button { background: none; border: 0; color: var(--muted); padding: 10px 0 12px; font-size: 12px; cursor: pointer; }
   nav button b { display: block; font-size: 18px; margin-bottom: 2px; }
@@ -79,6 +79,7 @@
 <nav id="nav">
   <button data-tab="deals" class="on"><b>💰</b>Deals</button>
   <button data-tab="movers"><b>📈</b>Movers</button>
+  <button data-tab="sales"><b>🧾</b>Sales</button>
   <button data-tab="watch"><b>🔔</b>Watchlist</button>
   <button data-tab="search"><b>🔍</b>Search</button>
 </nav>
@@ -86,7 +87,13 @@
 <div class="sheet" id="sheet"></div>
 
 <script>
-const state = { data: null, house: null, tab: "deals", query: "" };
+const state = { data: null, house: null, tab: "deals", query: "", live: null, liveUsed: {} };
+// your own full scans (yours or Auctionator's), sent by the PC companion's play mode to the 'live' branch
+const REPO = (() => {
+  const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "";
+  const name = location.pathname.split("/").filter(Boolean)[0] || "pattern-broker";
+  return owner ? `${owner}/${name}` : "";
+})();
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
@@ -130,11 +137,43 @@ async function load() {
     return;
   }
   if (state.data.setup) return renderSetup();
+  state.liveUsed = {};
+  applyLive();
   const kinds = Object.keys(state.data.houses);
   state.house = kinds.includes(store.get("pb.house")) ? store.get("pb.house") : (kinds.includes("Horde") ? "Horde" : kinds[0]);
   renderHouses();
   render();
 }
+
+// Put your scan's prices over the hourly ones where it is newer. Row: [lowest, market, units, ...]
+function applyLive() {
+  if (!state.live || !state.data || !state.data.houses) return false;
+  let changed = false;
+  for (const [kind, sc] of Object.entries(state.live.houses || {})) {
+    const h = state.data.houses[kind];
+    if (!h || sc.t <= h.snapshot || state.liveUsed[kind] === sc.t) continue;
+    for (const [id, [low, market, units]] of Object.entries(sc.items || {})) {
+      const r = h.items[id];
+      if (r) { r[0] = low; r[1] = market; r[2] = units; }
+      else h.items[id] = [low, market, units, null, null, null, null, null, null];
+    }
+    state.liveUsed[kind] = sc.t;
+    changed = true;
+  }
+  return changed;
+}
+async function loadLive() {
+  if (!REPO) return;
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO}/contents/live.json?ref=live`,
+      { cache: "no-cache", headers: { Accept: "application/vnd.github.raw" } });
+    if (!res.ok) return;                      // 404: no scan sent yet
+    state.live = await res.json();
+  } catch (e) { return; }
+  if (applyLive() && state.house) { renderHouses(); render(); }
+}
+setInterval(() => { if (!document.hidden) loadLive(); }, 120000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadLive(); });
 
 function renderHouses() {
   const kinds = Object.keys(state.data.houses);
@@ -144,7 +183,8 @@ function renderHouses() {
     state.house = b.dataset.h; store.set("pb.house", state.house); renderHouses(); render();
   });
   const h = state.data.houses[state.house];
-  $("updated").innerHTML = h ? `Prices ${ago(h.snapshot)}<br>${Object.keys(h.items).length.toLocaleString()} items` : "";
+  const mine = state.liveUsed[state.house];
+  $("updated").innerHTML = h ? `${mine ? `Your scan ${ago(mine)}` : `Prices ${ago(h.snapshot)}`}<br>${Object.keys(h.items).length.toLocaleString()} items` : "";
 }
 
 function card(id, right, sub, extra = "") {
@@ -173,6 +213,9 @@ function render() {
       ? `<div class="section">Rising – good time to sell</div>${list(up, "good") || '<div class="sub">None</div>'}
          <div class="section">Falling – wait, or buy to hold</div>${list(down, "bad") || '<div class="sub">None</div>'}`
       : `<div class="empty">Movers show once there are a few days of history.</div>`;
+  } else if (state.tab === "sales") {
+    renderSales();
+    return;
   } else if (state.tab === "watch") {
     const wl = (state.data.watchlist || []).filter(w => (w.house || "Horde") === state.house);
     m.innerHTML = wl.length ? wl.map(w => {
@@ -189,6 +232,31 @@ function render() {
     renderResults();
   }
   m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+}
+
+// How many sell per day at each auction house, side by side (estimated from hourly snapshots)
+function renderSales() {
+  const kinds = Object.keys(state.data.houses);
+  const m = $("main");
+  m.innerHTML = `<input type="search" id="q" placeholder="Search items (name or ID)" value="${esc(state.query)}" autocomplete="off">
+    <div class="sub" style="margin:6px 2px">Estimated units sold per day at each auction house. Tap an item for details.</div><div id="results"></div>`;
+  const draw = () => {
+    const q = state.query.trim().toLowerCase();
+    const ids = new Set();
+    kinds.forEach(k => Object.entries(state.data.houses[k].items).forEach(([id, r]) => { if (r[5]) ids.add(id); }));
+    let rows = [...ids].map(id => ({ id, per: kinds.map(k => (state.data.houses[k].items[id] || [])[5] || 0) }));
+    if (q) rows = rows.filter(({ id }) => id === q || nameOf(id).toLowerCase().includes(q));
+    rows.forEach(r => r.total = r.per.reduce((a, b) => a + b, 0));
+    rows.sort((a, b) => b.total - a.total);
+    $("results").innerHTML = rows.length ? rows.slice(0, 100).map(({ id, per, total }) =>
+      card(id, `${Math.round(total * 10) / 10}/day`, kinds.map((k, i) =>
+        `<span class="${k === state.house ? "good" : ""}">${esc(k)} ${per[i] ? Math.round(per[i] * 10) / 10 : 0}</span>`).join(" · "))).join("")
+      : `<div class="empty">${q ? "Nothing found." : "Sales show after about 6 hours of hourly prices."}</div>`;
+    $("results").querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+  };
+  const qi = $("q");
+  qi.oninput = () => { state.query = qi.value; draw(); };
+  draw();
 }
 
 function renderResults() {
@@ -217,7 +285,8 @@ function openItem(id) {
   const r = items()[id]; if (!r) return;
   const t = trend(r);
   const other = Object.keys(state.data.houses).filter(k => k !== state.house)
-    .map(k => { const o = state.data.houses[k].items[id]; return o ? `<div class="stat"><div class="k">${esc(k)} market</div><div class="v">${money(o[1])}</div></div>` : ""; }).join("");
+    .map(k => { const o = state.data.houses[k].items[id]; return o ? `<div class="stat"><div class="k">${esc(k)} market</div><div class="v">${money(o[1])}</div></div>
+      <div class="stat"><div class="k">${esc(k)} sells per day</div><div class="v">${o[5] || "–"}</div></div>` : ""; }).join("");
   $("sheet").innerHTML = `<div class="grab"></div><h2>${esc(nameOf(id))}</h2><div class="sub">${esc(state.house)} auction house · item ${id}</div>
     <div class="grid">
       <div class="stat"><div class="k">Market now</div><div class="v">${money(r[1])}</div></div>
@@ -259,6 +328,7 @@ $("nav").querySelectorAll("button").forEach(b => b.onclick = () => {
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden && state.data) load(); });
 load();
+loadLive();
 </script>
 </body>
 </html>

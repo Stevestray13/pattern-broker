@@ -4,7 +4,11 @@
 - **Phone alerts**: a notification when a watched item drops under your target or a good deal appears.
 - **Cloud updater**: GitHub downloads Blizzard's official prices every hour for free, so your PC can stay off.
 - **In-game addon**: prices on tooltips, a Deals window (`/pb deals`, the minimap button or the auction house tab),
-  and your own sales from the mailbox.
+  and your own sales from the mailbox. Tooltips start with the newest lowest price at your faction's auction house
+  and at Blackwater, and how many sell per day at each.
+- **Your own full scans**: a full scan in game (Auctionator's Full Scan button or `/pb scan`) updates tooltips at
+  once, and the phone app within a minute of `/reload` (with play mode running, step I).
+- **Sales tab** in the phone app: how many of each item sell per day at Horde and at Blackwater, side by side.
 
 Nothing ever buys or sells for you: every purchase is your own click in game.
 
@@ -99,12 +103,28 @@ deals' confidence (the cloud can't see your PC), run the companion in **play mod
 
 1. In the `companion` folder copy `config.example.ini` to `config.ini`. Under `[cloud]` set
    `repo = YOUR-GITHUB-NAME/pattern-broker`, and check `addon_folder` under `[paths]`. No Blizzard key needed.
-2. Double-click `companion\play_companion.bat` when you start playing. Every 5 minutes it takes the cloud's
-   newest prices, adds your trades (saved by the game when you `/reload` or log out) and writes the addon's file.
-   Type `/reload` to see it. Use it instead of `update_prices.bat`.
-3. Close its window when you stop playing. The cloud keeps collecting prices with your PC off.
+2. To send your full scans to the phone app, make a GitHub token: open
+   https://github.com/settings/personal-access-tokens/new, give it any name and an expiry (up to a year),
+   under **Repository access** choose **Only select repositories** → `pattern-broker`, under **Permissions →
+   Repository permissions** set **Contents** to **Read and write**, and click **Generate token**. Copy it into
+   `config.ini` as `token = ...` under `[cloud]`. Keep it secret and never upload `config.ini`.
+3. Double-click `companion\play_companion.bat` when you start playing. Every 5 minutes it takes the cloud's
+   newest prices, adds your trades and writes the addon's file. Type `/reload` to see it. Use it instead of
+   `update_prices.bat`.
+4. Do a full scan at the auction house (Auctionator's **Full Scan**, or `/pb scan`), then `/reload`. Within
+   15 seconds play mode sends it to the phone app, which shows "Your scan … ago" at the top and uses your
+   prices until the next hourly update is newer. The app checks every 2 minutes while it is open.
+5. Close its window when you stop playing. The cloud keeps collecting prices with your PC off.
+
+The game only writes addon data to disk on `/reload` or log out, so a scan reaches the phone after a `/reload`.
+Your scan updates prices and units listed only; sales per day and the history stay built from the hourly
+snapshots, which list every auction.
 
 Play mode uses a copy of the cloud's history (`cloud_history.sqlite`); your old PC history is left as it was.
+
+### Updating later
+Double-click `pc\install_update.bat`. It downloads the newest version from GitHub, installs the addon and
+updates the companion, keeping your settings, prices and history. Close WoW first, or `/reload` afterwards.
 
 ---
 

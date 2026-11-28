@@ -8,7 +8,7 @@ set "ADDON=C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\P
 
 if not exist "%ADDON%\PatternBroker.toc" (
   echo Can't find the addon at:
-  echo   %ADDON%
+  echo   "%ADDON%"
   echo Open this file in Notepad and fix the ADDON line.
   pause
   exit /b 1
