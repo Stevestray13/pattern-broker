@@ -453,6 +453,10 @@ def item_stats(hourly: list[tuple], daily: list[tuple], now: int, covered: dict[
         "new_per_day": round(new_all, 1) if new_all is not None and new_hours >= MIN_SALES_HOURS else None,
         "flow": flow, "hour_profile": hour_profile, "hour_now": _day_info(last[0])[2],
         "sales_prices": sales_prices, "value_hours": value_hours,
+        # the last hour: units that sold between the previous snapshot and this one, and what they were listed
+        # at in total (None when that hour wasn't watched)
+        "sold_hour": last[4] if last[0] in watch else None,
+        "sold_hour_value": (last[6] if len(last) > 6 else None) if last[0] in watch else None,
     }
 
 
@@ -860,6 +864,8 @@ def context(s: dict, levels: dict | None, lvl: int, skip: str = "") -> tuple[lis
     return notes, factor
 
 
+FLIP_ONLY = True                    # only flips between auction houses: the least speculative kind of deal
+FLIP_MIN_HOURS = 12                 # hours of prices at the other house before a flip is suggested
 QUICK_FLIP_HOURS = 12               # a trip whose units sell within this long at the other house
 PRICE_SALES_HOURS = 12              # watched hours with sale prices needed before they are used
 
@@ -870,9 +876,11 @@ def trip_volume(o: dict, price: float, book: list[tuple[int, int]]) -> dict:
     there at or under that price (they sell before yours), and whether sales held up in the last day."""
     total = o["sold_per_day"]
     known = o.get("value_hours", 0) >= PRICE_SALES_HOURS
+    value_at = None
     if known:
-        at = sum(u for p, u in o.get("sales_prices") or [] if p >= price * 0.98)
-        per_day_at = at / max(1.0, o["value_hours"]) * 24
+        hits = [(p, u) for p, u in o.get("sales_prices") or [] if p >= price * 0.98]
+        per_day_at = sum(u for _, u in hits) / max(1.0, o["value_hours"]) * 24
+        value_at = round(sum(p * u for p, u in hits) / max(1.0, o["value_hours"]) * 24)
     else:
         per_day_at = total
     ahead = sum(q for p, q in book if p <= price * 1.01)
@@ -887,7 +895,7 @@ def trip_volume(o: dict, price: float, book: list[tuple[int, int]]) -> dict:
         text = (f"Volume there: about {per_day(total)} sold a day{trend}. {o['units']} listed there now, {ahead} of "
                 f"them at or under {gold(round(price))}. (Sale prices are recorded from now on, so soon this will "
                 f"also say how many sold at your price.)")
-    return {"per_day": per_day_at, "ahead": ahead, "steady": steady, "known": known, "text": text}
+    return {"per_day": per_day_at, "value": value_at, "ahead": ahead, "steady": steady, "known": known, "text": text}
 
 
 def candidates(item: int, s: dict, rows: list[tuple[int, int]], cut: float, kind: str, others: dict,
@@ -922,13 +930,14 @@ def candidates(item: int, s: dict, rows: list[tuple[int, int]], cut: float, kind
 
     for other, (ostats, ocut, *obook) in others.items():             # cheaper here than at the other house
         o = ostats.get(item)
-        if not o or o["mixed"] or s["mixed"] or o["days"] < MIN_DAYS or o["sales_hours"] < MIN_SALES_HOURS \
+        enough = o["hours"] >= FLIP_MIN_HOURS if (o and FLIP_ONLY) else (o and o["days"] >= MIN_DAYS)
+        if not o or o["mixed"] or s["mixed"] or not enough or o["sales_hours"] < MIN_SALES_HOURS \
                 or o["sold_per_day"] < 1:
             continue
         resale = min(o["fair"], o["low"])
         vol = trip_volume(o, resale, (obook[0] if obook else {}).get(item, []))
-        if vol["per_day"] < 1:
-            continue                                     # it doesn't sell there at that price
+        if vol["per_day"] < 1 or (FLIP_ONLY and not vol["known"]):
+            continue                                     # it doesn't sell there at that price (or not shown yet)
         # at most 1 day of its sales there at your price, and half of what is listed there: others sell too
         lots = take(rows, resale * (1 - ocut) * 0.85, max(1, int(min(vol["per_day"], o["units"] / 2))))
         profit = lots_profit(lots, resale, ocut)
@@ -950,7 +959,7 @@ def candidates(item: int, s: dict, rows: list[tuple[int, int]], cut: float, kind
                 reasons.append(f"Warning: sales at {other} have slowed in the last day.")
             out.append({"label": f"Sell at {other}", "low": lots[0][0], "resale": round(resale), "units": units,
                         "profit": profit, "conf": round(confidence(o) * factor), "reasons": reasons, "skip": "",
-                        "quick": quick})
+                        "quick": quick, "flip": [other, round(vol["per_day"], 1), vol["value"]]})
 
     fl = s.get("floor")
     if fl and fl["flip"]:                                            # buy what's under the floor, relist at it
@@ -1016,6 +1025,8 @@ def candidates(item: int, s: dict, rows: list[tuple[int, int]], cut: float, kind
                  f"{g['recent']:.0%} of all sales in the last 3 days against {g['before']:.0%} before, and this one "
                  f"sells {f['sold_recent'] / f['sold_before'] - 1:+.0%} faster. Buy at today's normal price, sell for "
                  f"{gold(target)} as demand grows."], skip="level")
+    if FLIP_ONLY:
+        out = [c for c in out if c.get("flip")]
     return out
 
 
@@ -1034,7 +1045,8 @@ def choose(item: int, cands: list[dict], s: dict, levels, lvl) -> list | None:
     why = best["label"] + (" (quick)" if best.get("quick") else "") + (f" +{len(cands) - 1}" if len(cands) > 1 else "")
     conf = max(1, round(best["conf"] * factor))
     best["raw_shown"] = max(1, round(best.get("raw", best["conf"]) * factor))     # before the track record
-    return [item, best["low"], best["resale"], best["units"], best["profit"], conf, why, reasons]
+    # flips add: [house to sell at, units a day sold there at the resale price or more, their value a day]
+    return [item, best["low"], best["resale"], best["units"], best["profit"], conf, why, reasons] + (best.get("flip") or [])
 
 
 def find_crafts(stats: dict, recipes: list[dict], vendor: dict, item_names: dict, cut: float,
@@ -1149,9 +1161,12 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
             if row:
                 rows.append(row)
                 meta[item] = (c[0]["label"], c[0]["raw_shown"])
-        rows.sort(key=lambda d: d[4] * d[5], reverse=True)
+        if FLIP_ONLY:       # most profit first; it is already capped at a day of proven sales at the price
+            rows.sort(key=lambda d: (d[4], d[10] if len(d) > 10 and d[10] else 0), reverse=True)
+        else:
+            rows.sort(key=lambda d: d[4] * d[5], reverse=True)
         out_deals[kind] = rows[:DEALS_PER_HOUSE]
-        h["crafts"] = find_crafts(stats, recipes, vendor, item_names, cut, levels, item_levels)
+        h["crafts"] = [] if FLIP_ONLY else find_crafts(stats, recipes, vendor, item_names, cut, levels, item_levels)
         raw_crafts = {}
         for row in h["crafts"]:
             raw_crafts[row[0]] = row[7]
@@ -1586,18 +1601,21 @@ def write_lua(path: Path, houses: dict[str, dict], deals: dict[str, list], item_
         out.append(f"    [{lua_str(kind)}] = {{ id = {h['id']}, snapshot = {h['snapshot']}, items = {{")
         for item, s in h["items"].items():
             row = [s["low"], s["market"], s["units"], s["avg14"], s["avg3"], s["sold_per_day"],
-                   s["sell_day"], s["buy_day"], s["hours"], s["days"], 1 if s["mixed"] else None]
+                   s["sell_day"], s["buy_day"], s["hours"], s["days"], 1 if s["mixed"] else None,
+                   s.get("sold_hour"), s.get("sold_hour_value")]
             out.append(f"      [{item}] = {{{', '.join(lua_val(v) for v in row)}}},")
         out.append("    } },")
     out.append("  },")
     out.append("  deals = {")
-    # deals[kind] = { {item, name, lowest, sell for, units, profit, confidence, why, {reasons}} }
+    # deals[kind] = { {item, name, lowest, sell for, units, profit, confidence, why, {reasons},
+    #   flips only: house to sell at, units a day sold there at the price or more, their value a day} }
     for kind, rows in deals.items():
         out.append(f"    [{lua_str(kind)}] = {{")
         for item, low, usual, units, profit, conf, *more in rows:
-            why, reasons = (more + [None, []])[:2]
+            why, reasons, *flip = more + [None, []][len(more):]
+            extra = "".join(f", {lua_val(v)}" for v in flip)
             out.append(f"      {{{item}, {lua_val(item_names.get(item))}, {low}, {usual}, {units}, {profit}, {conf}, "
-                       f"{lua_val(why)}, {lua_val(reasons)}}},")
+                       f"{lua_val(why)}, {lua_val(reasons)}{extra}}},")
         out.append("    },")
     out.append("  },")
     # crafts[kind] = { {item, name, recipe, profession skill id, cost per item, sell for, units, profit,
