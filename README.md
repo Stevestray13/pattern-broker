@@ -122,6 +122,10 @@ snapshots, which list every auction.
 
 Play mode uses a copy of the cloud's history (`cloud_history.sqlite`); your old PC history is left as it was.
 
+### Updating later
+Double-click `pc\install_update.bat`. It downloads the newest version from GitHub, installs the addon and
+updates the companion, keeping your settings, prices and history. Close WoW first, or `/reload` afterwards.
+
 ---
 
 ## How long until it's useful?
