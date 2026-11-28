@@ -30,7 +30,7 @@
   .pill { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px;
     padding: 6px 14px; font-size: 14px; white-space: nowrap; cursor: pointer; }
   .pill.on { background: var(--gold); color: #1a1206; border-color: var(--gold); font-weight: 600; }
-  nav { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
+  nav { display: grid; grid-template-columns: repeat(3, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
     background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
   nav button { background: none; border: 0; color: var(--muted); padding: 10px 0 12px; font-size: 12px; cursor: pointer; }
   nav button b { display: block; font-size: 18px; margin-bottom: 2px; }
@@ -77,10 +77,8 @@
 </header>
 <main id="main"><div class="empty">Loading prices…</div></main>
 <nav id="nav">
-  <button data-tab="deals" class="on"><b>💰</b>Deals</button>
-  <button data-tab="movers"><b>📈</b>Movers</button>
+  <button data-tab="deals" class="on"><b>💰</b>Flips</button>
   <button data-tab="sales"><b>🧾</b>Sales</button>
-  <button data-tab="watch"><b>🔔</b>Watchlist</button>
   <button data-tab="search"><b>🔍</b>Search</button>
 </nav>
 <div class="sheet-bg" id="sheetBg"></div>
@@ -118,7 +116,9 @@ function ago(t) {
 }
 const nameOf = id => (state.data.names && state.data.names[id]) || `Item ${id}`;
 const items = () => (state.data.houses[state.house] || {}).items || {};
-// item row = [lowest, market, units, avg14, avg3, soldPerDay, sellDay, buyDay, spark]
+// item row = [lowest, market, units, avg14, avg3, soldPerDay, sellDay, buyDay, spark, soldLastHour, soldLastHourValue]
+const perDay = v => v ? (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) : 0;
+const lastHour = r => !r || r[9] == null ? "?" : r[9] ? `${r[9]} (${money(r[10] || 0)})` : "0";
 function trend(r) {
   if (!r[3] || !r[4]) return null;
   return (r[4] - r[3]) / r[3];
@@ -184,7 +184,8 @@ function renderHouses() {
   });
   const h = state.data.houses[state.house];
   const mine = state.liveUsed[state.house];
-  $("updated").innerHTML = h ? `${mine ? `Your scan ${ago(mine)}` : `Prices ${ago(h.snapshot)}`}<br>${Object.keys(h.items).length.toLocaleString()} items` : "";
+  $("updated").innerHTML = Object.entries(state.data.houses).map(([k, x]) =>
+    `${esc(k)}: ${state.liveUsed[k] ? `your scan ${ago(state.liveUsed[k])}` : ago(x.snapshot)}`).join("<br>");
 }
 
 function card(id, right, sub, extra = "") {
@@ -196,35 +197,21 @@ function render() {
   const m = $("main");
   const it = items();
   if (state.tab === "deals") {
-    const deals = (state.data.deals || {})[state.house] || [];
-    m.innerHTML = deals.length ? `<div class="section">Buying chances right now</div>` + deals.map(([id, low, usual, units, profit, conf, why, reasons]) =>
+    // every flip from both houses, most profit first. Deal row: [item, buy price, sell price, units, profit,
+    // confidence, why, reasons, house to sell at, units a day sold there at the price or more, their value a day]
+    const flips = Object.entries(state.data.deals || {}).flatMap(([buyAt, rows]) => rows.filter(d => d[8]).map(d => [buyAt, d]));
+    flips.sort((a, b) => b[1][4] - a[1][4] || (b[1][10] || 0) - (a[1][10] || 0));
+    m.innerHTML = flips.length ? `<div class="section">Buy at one auction house, sell at the other</div>` + flips.map(([buyAt, [id, low, sell, units, profit, conf, why, reasons, sellAt, perDayAt, valueAt]]) =>
       card(id, `<span class="good">+${money(profit)}</span>`,
-        `${esc(why || "Deal")} · ${money(low)} → ${money(usual)} · buy ${units}`,
+        `Buy ${units} at <b>${esc(buyAt)}</b> ${money(low)} → sell at <b>${esc(sellAt)}</b> ${money(sell)}<br>
+         Sells there at that price: <b>${perDay(perDayAt)}</b> a day (${money(valueAt || 0)})
+         · last hour ${lastHour(((state.data.houses[sellAt] || {}).items || {})[id])}`,
         `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`
         + ((reasons || []).length ? `<details><summary class="sub">Why</summary>${reasons.map(r => `<div class="sub">${esc(r)}</div>`).join("")}</details>` : ""))).join("")
-      : `<div class="empty">No deals right now.<br>Deals need 3 days of prices and 6 hours of watched sales, and only show short dips on items that sell at least once a day.</div>`;
-  } else if (state.tab === "movers") {
-    const rows = Object.entries(it).filter(([, r]) => r[5] >= 1 && trend(r) != null && Math.abs(trend(r)) >= 0.1);
-    const up = rows.filter(([, r]) => trend(r) > 0).sort((a, b) => trend(b[1]) - trend(a[1])).slice(0, 20);
-    const down = rows.filter(([, r]) => trend(r) < 0).sort((a, b) => trend(a[1]) - trend(b[1])).slice(0, 20);
-    const list = (arr, cls) => arr.map(([id, r]) => card(id, `<span class="${cls}">${pct(trend(r))}</span>`,
-      `${money(r[1])} now · 14-day ${money(r[3])} · sells ${r[5]}/day`)).join("");
-    m.innerHTML = rows.length
-      ? `<div class="section">Rising – good time to sell</div>${list(up, "good") || '<div class="sub">None</div>'}
-         <div class="section">Falling – wait, or buy to hold</div>${list(down, "bad") || '<div class="sub">None</div>'}`
-      : `<div class="empty">Movers show once there are a few days of history.</div>`;
+      : `<div class="empty">No flips right now.<br><br>A flip needs 12 hours of prices, and proof from recorded sales that enough sells at the other auction house at the higher price.</div>`;
   } else if (state.tab === "sales") {
     renderSales();
     return;
-  } else if (state.tab === "watch") {
-    const wl = (state.data.watchlist || []).filter(w => (w.house || "Horde") === state.house);
-    m.innerHTML = wl.length ? wl.map(w => {
-      const r = it[w.item]; const target = Math.round((w.below_gold || 0) * 10000);
-      const hit = r && target && r[0] <= target;
-      return card(w.item, r ? `<span class="${hit ? "good" : ""}">${money(r[0])}</span>` : "not listed",
-        `Target ${money(target)}${hit ? " · <span class='good'>under target!</span>" : ""}`);
-    }).join("") : `<div class="empty">Your watchlist is empty.<br><br>Add items in <code>watchlist.json</code> in your GitHub repository, for example:<br><br>
-      <code>[{"item": 4304, "house": "Horde", "below_gold": 0.04}]</code><br><br>You'll get a phone alert when the lowest price drops under your target.</div>`;
   } else {
     m.innerHTML = `<input type="search" id="q" placeholder="Search items (name or ID)" value="${esc(state.query)}" autocomplete="off"><div id="results"></div>`;
     const q = $("q");
@@ -239,7 +226,7 @@ function renderSales() {
   const kinds = Object.keys(state.data.houses);
   const m = $("main");
   m.innerHTML = `<input type="search" id="q" placeholder="Search items (name or ID)" value="${esc(state.query)}" autocomplete="off">
-    <div class="sub" style="margin:6px 2px">Estimated units sold per day at each auction house. Tap an item for details.</div><div id="results"></div>`;
+    <div class="sub" style="margin:6px 2px">Units sold per day at each auction house (estimate), and in the last hour with what they were listed at. Tap an item for details.</div><div id="results"></div>`;
   const draw = () => {
     const q = state.query.trim().toLowerCase();
     const ids = new Set();
@@ -249,8 +236,8 @@ function renderSales() {
     rows.forEach(r => r.total = r.per.reduce((a, b) => a + b, 0));
     rows.sort((a, b) => b.total - a.total);
     $("results").innerHTML = rows.length ? rows.slice(0, 100).map(({ id, per, total }) =>
-      card(id, `${Math.round(total * 10) / 10}/day`, kinds.map((k, i) =>
-        `<span class="${k === state.house ? "good" : ""}">${esc(k)} ${per[i] ? Math.round(per[i] * 10) / 10 : 0}</span>`).join(" · "))).join("")
+      card(id, `${perDay(total)}/day`, kinds.map((k, i) =>
+        `<span class="${k === state.house ? "good" : ""}">${esc(k)} ${perDay(per[i])}/day · last hour ${lastHour(state.data.houses[k].items[id])}</span>`).join("<br>"))).join("")
       : `<div class="empty">${q ? "Nothing found." : "Sales show after about 6 hours of hourly prices."}</div>`;
     $("results").querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
   };
@@ -286,7 +273,8 @@ function openItem(id) {
   const t = trend(r);
   const other = Object.keys(state.data.houses).filter(k => k !== state.house)
     .map(k => { const o = state.data.houses[k].items[id]; return o ? `<div class="stat"><div class="k">${esc(k)} market</div><div class="v">${money(o[1])}</div></div>
-      <div class="stat"><div class="k">${esc(k)} sells per day</div><div class="v">${o[5] || "–"}</div></div>` : ""; }).join("");
+      <div class="stat"><div class="k">${esc(k)} sells per day</div><div class="v">${o[5] || "–"}</div></div>
+      <div class="stat"><div class="k">${esc(k)} sold last hour</div><div class="v">${lastHour(o)}</div></div>` : ""; }).join("");
   $("sheet").innerHTML = `<div class="grab"></div><h2>${esc(nameOf(id))}</h2><div class="sub">${esc(state.house)} auction house · item ${id}</div>
     <div class="grid">
       <div class="stat"><div class="k">Market now</div><div class="v">${money(r[1])}</div></div>
@@ -295,6 +283,7 @@ function openItem(id) {
       <div class="stat"><div class="k">Trend (3 vs 14 days)</div><div class="v ${t > 0 ? "good" : t < 0 ? "bad" : ""}">${t == null ? "–" : pct(t)}</div></div>
       <div class="stat"><div class="k">Listed</div><div class="v">${r[2].toLocaleString()}</div></div>
       <div class="stat"><div class="k">Sells per day (est.)</div><div class="v">${r[5] || "–"}</div></div>
+      <div class="stat"><div class="k">Sold last hour</div><div class="v">${lastHour(r)}</div></div>
       <div class="stat"><div class="k">Best day to sell</div><div class="v">${r[6] || "needs 14 days"}</div></div>
       <div class="stat"><div class="k">Best day to buy</div><div class="v">${r[7] || "needs 14 days"}</div></div>
       ${other}

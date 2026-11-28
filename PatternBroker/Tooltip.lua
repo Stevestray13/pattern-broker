@@ -4,13 +4,6 @@ local ADDON, ns = ...
 local GREY, WHITE = 0.7, 1
 local HEAD = "|cff33ff99Pattern Broker|r"
 
-local function trendWords(avg3, avg14)
-  if not avg3 or not avg14 or avg14 == 0 then return nil end
-  local change = (avg3 - avg14) / avg14
-  if math.abs(change) < 0.05 then return "steady" end
-  return string.format("%s %d%%", change > 0 and "up" or "down", math.floor(math.abs(change) * 100 + 0.5))
-end
-
 local function perDay(v)
   if not v or v <= 0 then return "0" end
   return v >= 10 and string.format("%d", math.floor(v + 0.5)) or string.format("%.1f", v)
@@ -26,12 +19,31 @@ local function latest(itemID, kind)
   if off then return { low = off.low, units = off.units, t = off.snapshot } end
 end
 
+-- The flip for this item, if the latest list has one: buy at one house, sell at the other.
+-- Deal row: { item, name, lowest, sell for, units, profit, confidence, why, {reasons},
+--   house to sell at, units a day sold there at the price or more, their value a day }
+local function flipFor(itemID)
+  local data = PatternBroker_Official
+  if type(data) ~= "table" or type(data.deals) ~= "table" then return nil end
+  for buyAt, list in pairs(data.deals) do
+    for _, d in ipairs(list) do
+      if d[1] == itemID and d[10] then return buyAt, d end
+    end
+  end
+end
+
+local function soldText(o)
+  if not o or o.soldHour == nil then return "?" end
+  if o.soldHour == 0 then return "0" end
+  return string.format("%d (%s)", o.soldHour, ns.Money(o.soldHourValue or 0))
+end
+
 function ns.TooltipLines(itemID)
   local lines = {}
   local kind = UnitFactionGroup("player")
   local off = ns.Official(itemID, kind)
   local bw = ns.Official(itemID, "Blackwater")
-  -- at a glance: newest lowest price at your faction's house and at Blackwater, and sales per day at both
+  -- the newest lowest price at your faction's house and at Blackwater, with how old it is
   for _, k in ipairs({ kind, "Blackwater" }) do
     local l = k and latest(itemID, k)
     if l then
@@ -39,44 +51,20 @@ function ns.TooltipLines(itemID)
         string.format("%s  (%d up)", ns.Money(l.low), l.units or 0) }
     end
   end
+  -- sales in the last hour at each house: units, and what they were listed at in total
+  if off or bw then
+    lines[#lines + 1] = { "Sold last hour", string.format("%s %s  ·  Blackwater %s", kind, soldText(off), soldText(bw)) }
+  end
   if (off and off.soldPerDay) or (bw and bw.soldPerDay) then
     lines[#lines + 1] = { "Sold per day (estimate)", string.format("%s %s  ·  Blackwater %s", kind,
       perDay(off and off.soldPerDay), perDay(bw and bw.soldPerDay)) }
   end
-  if off then
-    lines[#lines + 1] = { string.format("Market (%s, %s)", kind, ns.Ago(off.snapshot)), ns.Money(off.market) }
-    if off.avg14 then
-      local tw = trendWords(off.avg3, off.avg14)
-      local label = off.days and string.format("Usual (%d day%s)", off.days, off.days == 1 and "" or "s") or "Usual"
-      lines[#lines + 1] = { label, ns.Money(off.avg14) .. (tw and ("  " .. tw) or "") }
-    end
-    if off.mixed then lines[#lines + 1] = { "Random-suffix gear", "all versions together" } end
-    if off.sellDay then lines[#lines + 1] = { "Best day to sell / buy", off.sellDay .. " / " .. (off.buyDay or "?") } end
-  end
-  local fl = ns.Floor(itemID, kind)
-  if fl then
-    lines[#lines + 1] = { "Floor", string.format("%d at %s%s", fl.units, ns.Money(fl.price),
-      fl.inFront > 0 and string.format("  (%d cheaper)", fl.inFront) or "") }
-    lines[#lines + 1] = { "Next price up", fl.nextPrice and string.format("%s (%s), %d between",
-      ns.Money(fl.nextPrice), ns.Percent(fl.gap), fl.between) or "almost nothing above" }
-    if fl.clearDays then
-      local soon = fl.clearDays <= 1 and (not fl.gap or fl.gap >= 0.15)
-      lines[#lines + 1] = { "Sales clear it in", ns.ClearsIn(fl.clearDays) .. (soon and "  - may jump soon" or "") }
-    end
-    if fl.ending > fl.units / 2 then lines[#lines + 1] = { "Floor stock", "mostly ends within 2 hours" } end
-    if fl.flip then
-      lines[#lines + 1] = { "Flip under the floor", string.format("buy %d, relist at %s: ~%s", fl.flipUnits,
-        ns.Money(fl.price - 1), ns.Money(fl.flip)) }
-    end
-  end
-  local we = ns.Weekend(itemID, kind)
-  if we and we.change then
-    local how = we.consistent and string.format("every weekend, %d", we.weekends)
-      or string.format("%d weekend%s", we.weekends, we.weekends == 1 and "" or "s")
-    lines[#lines + 1] = { "At the weekend", string.format("%s  (%s)", ns.Percent(we.change), how) }
-  end
-  if bw and bw.market then
-    lines[#lines + 1] = { "Blackwater market", ns.Money(bw.market) }
+  local buyAt, d = flipFor(itemID)
+  if d then
+    lines[#lines + 1] = { string.format("Flip: buy at %s, sell at %s", buyAt, d[10]),
+      string.format("+%s on %d", ns.Money(d[6]), d[5]) }
+    lines[#lines + 1] = { string.format("  %s to %s each", ns.Money(d[3]), ns.Money(d[4])),
+      string.format("%s a day sell there at that price (%s)", perDay(d[11]), ns.Money(d[12] or 0)) }
   end
   local sales = ns.SalesStats(itemID, ns.ItemName(itemID))
   if sales then
