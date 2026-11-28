@@ -36,6 +36,13 @@ jobs:
             echo "No history yet: starting fresh."
           fi
 
+      - name: Get the PC's history, if it was sent
+        run: |
+          if git fetch --depth=1 origin seed 2>/dev/null; then
+            git show FETCH_HEAD:history-seed.sqlite.xz > history-seed.sqlite.xz
+            echo "PC history found ($(du -h history-seed.sqlite.xz | cut -f1)): merging it."
+          fi
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -61,6 +68,12 @@ jobs:
             commit -q -m "Price history $(date -u '+%Y-%m-%d %H:%M') UTC"
           # one commit only, replaced every run, so the repository doesn't grow
           git push -q --force "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+
+      - name: Remove the PC's history once merged
+        if: hashFiles('seed_merged') != ''
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: git push -q "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" --delete seed
 
       - uses: actions/upload-pages-artifact@v3
         with:

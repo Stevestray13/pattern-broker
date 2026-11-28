@@ -126,6 +126,12 @@ snapshots, which list every auction.
 
 Play mode uses a copy of the cloud's history (`cloud_history.sqlite`); your old PC history is left as it was.
 
+### Already ran the PC companion? Send its history to the cloud (once)
+So the cloud doesn't start from zero: with `[cloud]` repo and token set in `config.ini`, run
+`python pattern_broker_companion.py seed` in the `companion` folder. It sends the prices and sales your PC
+collected for the cloud's auction houses (never your trades: the repository is public). The cloud's next run
+merges it and removes the copy. Hours the cloud already has keep the cloud's data.
+
 ### Updating later
 Double-click `pc\install_update.bat`. It downloads the newest version from GitHub, installs the addon and
 updates the companion, keeping your settings, prices and history. Close WoW first, or `/reload` afterwards.
