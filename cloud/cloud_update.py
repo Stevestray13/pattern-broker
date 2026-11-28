@@ -126,7 +126,7 @@ def write_app_data(houses: dict, deals: dict, item_names: dict, watchlist: list,
         items = {}
         for item, s in h["items"].items():
             items[item] = [s["low"], s["market"], s["units"], s["avg14"], s["avg3"], s["sold_per_day"],
-                           s["sell_day"], s["buy_day"], s["spark"]]
+                           s["sell_day"], s["buy_day"], s["spark"], s.get("sold_hour"), s.get("sold_hour_value")]
             used.add(item)
         data["houses"][kind] = {"id": h["id"], "snapshot": h["snapshot"], "items": items}
     data["names"] = {i: n for i, n in item_names.items() if i in used}

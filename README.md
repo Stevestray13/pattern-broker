@@ -4,11 +4,15 @@
 - **Phone alerts**: a notification when a watched item drops under your target or a good deal appears.
 - **Cloud updater**: GitHub downloads Blizzard's official prices every hour for free, so your PC can stay off.
 - **In-game addon**: prices on tooltips, a Deals window (`/pb deals`, the minimap button or the auction house tab),
-  and your own sales from the mailbox. Tooltips start with the newest lowest price at your faction's auction house
-  and at Blackwater, and how many sell per day at each.
+  and your own sales from the mailbox. Tooltips show the newest lowest price at your faction's auction house and
+  at Blackwater (with how old each is), units sold in the last hour at each (and what they were listed at), sold
+  per day, and the flip if there is one.
+- **Flips only**: the deals are now only flips between the two auction houses: buy where it's cheap, sell where
+  enough sells at the higher price. Ranked by expected profit, which is capped at a day of proven sales there.
 - **Your own full scans**: a full scan in game (Auctionator's Full Scan button or `/pb scan`) updates tooltips at
   once, and the phone app within a minute of `/reload` (with play mode running, step I).
-- **Sales tab** in the phone app: how many of each item sell per day at Horde and at Blackwater, side by side.
+- **Phone app**: Flips (both directions, ranked), Sales (per day and last hour at each house, side by side) and
+  Search.
 
 Nothing ever buys or sells for you: every purchase is your own click in game.
 
@@ -173,6 +177,11 @@ weekend; item tooltips show it too. On the PC, `python pattern_broker_companion.
 - Sales are compared only from hours the companion watched, so leave it running at the weekend.
 
 ## The deal finder
+
+**Now set to flips only** (`FLIP_ONLY = True` in `companion/pattern_broker_companion.py`): only "Sell at
+Blackwater / Horde" is suggested. A flip needs 12 hours of prices and recorded sale prices at the other house
+showing that units sell there at the resale price or more. The other reasons below are switched off; set
+`FLIP_ONLY = False` to bring them back.
 
 The Deals list weighs everything below for every item and lists the best buying chances. The **Why** column gives
 the main reason ("+2" means two more agree); **click a row** for all the reasons, warnings and your own sales.
