@@ -8,6 +8,8 @@ Commands (PC version)
   python pattern_broker_companion.py houses    list the auction houses and how full they are
   python pattern_broker_companion.py fetch     download once, update history, write the addon file
   python pattern_broker_companion.py run       keep running: check for a new snapshot every 10 minutes
+  python pattern_broker_companion.py play      while you play: cloud prices + your own trades into the addon
+                                               (no Blizzard key needed; see [cloud] in config.ini)
   python pattern_broker_companion.py export    rewrite the addon file from saved history only
   python pattern_broker_companion.py weekend   how prices change at the weekend, per auction house
   python pattern_broker_companion.py floors    price floors: big piles of stock, what's above, how soon they go
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import configparser
+import gzip
 import http.client
 import json
 import math
@@ -1922,11 +1925,106 @@ def cmd_run(cfg, db):
         time.sleep(600)
 
 
+# =========================================================================== play: cloud prices + your trades
+def cloud_repo(cfg) -> str:
+    repo = cfg.get("cloud", "repo", fallback="").strip().strip("/")
+    if not repo or "YOUR-" in repo or "/" not in repo:
+        sys.exit("Set [cloud] repo in config.ini to your GitHub repository, e.g. YourName/pattern-broker.")
+    return repo
+
+
+def download_cloud_history(repo: str, target: Path) -> bool:
+    """Fetch the cloud updater's history from the 'data' branch into target. True when it changed."""
+    url = f"https://raw.githubusercontent.com/{repo}/data/history.sqlite.gz"
+    tag_file = target.with_suffix(".etag")
+    headers = {"User-Agent": "pattern-broker-companion"}
+    if target.exists() and tag_file.exists():
+        etag, _, modified = tag_file.read_text(encoding="utf-8").partition("\n")
+        if etag.strip():
+            headers["If-None-Match"] = etag.strip()
+        if modified.strip():
+            headers["If-Modified-Since"] = modified.strip()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300) as resp:
+            packed = resp.read()
+            etag = f"{resp.headers.get('ETag') or ''}\n{resp.headers.get('Last-Modified') or ''}"
+    except urllib.error.HTTPError as err:
+        if err.code == 304:
+            return False
+        if err.code == 404:
+            raise OSError("no cloud history yet: check that the 'Update prices' workflow has run "
+                          "successfully on GitHub") from None
+        raise
+    tmp = target.with_suffix(".download")
+    tmp.write_bytes(gzip.decompress(packed))
+    os.replace(tmp, target)                          # the old copy only goes once the new one is complete
+    tag_file.write_text(etag, encoding="utf-8")
+    return True
+
+
+def cloud_houses(cfg, repo: str) -> list[tuple[str, int]]:
+    """The houses from config.ini, or else the ones the cloud updater uses (from the phone app's data)."""
+    houses = house_list(cfg)
+    if houses:
+        return houses
+    owner, _, name = repo.partition("/")
+    url = f"https://{owner.lower()}.github.io/{name}/data.json"
+    req = urllib.request.Request(url, headers={"User-Agent": "pattern-broker-companion"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = json.load(resp)
+    houses = [(kind, int(h["id"])) for kind, h in (data.get("houses") or {}).items()]
+    if not houses:
+        sys.exit("The cloud updater has no houses yet: set the HOUSES variable on GitHub (README part 2, step E).")
+    return houses
+
+
+def cmd_play(cfg):
+    """While you play: take the cloud's prices, add your own trades from the addon, write the addon's file.
+
+    Needs no Blizzard key and downloads nothing from Blizzard: the cloud updater does that. Your trades and
+    sales are tracked by the addon itself; this weighs them into the track record and the deals' confidence,
+    which the cloud can't do because it can't see your PC. Checks every 5 minutes for new cloud prices, and
+    for new trades saved by the game (when you /reload or log out)."""
+    repo = cloud_repo(cfg)
+    addon = Path(cfg.get("paths", "addon_folder"))
+    if not addon.is_dir():
+        sys.exit(f"Addon folder not found: {addon}\nCheck [paths] addon_folder in config.ini.")
+    copy = HERE / "cloud_history.sqlite"             # separate from your own PC history, which stays as it was
+    houses = None
+    seen_saves = None
+    print(f"Play mode: prices from github.com/{repo}, trades from your addon. Press Ctrl+C to stop.")
+    while True:
+        try:
+            changed = download_cloud_history(repo, copy)
+            saves = tuple((str(p), p.stat().st_mtime) for p in saved_variables(cfg))
+            if changed or saves != seen_saves or not (addon / "PatternBroker_Data.lua").exists():
+                houses = houses or cloud_houses(cfg, repo)
+                db = open_db(copy)
+                try:
+                    n = read_trades(db, cfg)
+                    result, deals = learn(db, houses)
+                    write_lua(addon / "PatternBroker_Data.lua", result, deals, names(db))
+                    db.commit()
+                finally:
+                    db.close()
+                seen_saves = saves
+                snap = max((h.get("snapshot") or 0 for h in result.values()), default=0)
+                when = datetime.fromtimestamp(snap).strftime("%H:%M") if snap else "?"
+                print(f"{datetime.now():%H:%M}  Addon updated: cloud prices from {when}, {n} of your trades, "
+                      f"{sum(len(d) for d in deals.values())} deals. Type /reload in game to see it.")
+        except (OSError, http.client.HTTPException, ValueError, sqlite3.Error) as err:   # URLError is an OSError
+            print(f"{datetime.now():%H:%M}  Problem, will retry in 5 minutes: {err}")
+        time.sleep(300)
+
+
 def main(argv: list[str]):
     command = argv[1] if len(argv) > 1 else "fetch"
     cfg = load_config()
     if command == "houses":
         cmd_houses(cfg)
+        return
+    if command == "play":
+        cmd_play(cfg)
         return
     db = open_db(HERE / cfg.get("paths", "history_file", fallback="pattern_broker_history.sqlite"))
     if command == "fetch":
