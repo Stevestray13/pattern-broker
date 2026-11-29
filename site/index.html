@@ -233,7 +233,7 @@ function render() {
          · last hour ${lastHour(((state.data.houses[sellAt] || {}).items || {})[id])}`,
         `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`
         + ((reasons || []).length ? `<details><summary class="sub">Why</summary>${reasons.map(r => `<div class="sub">${esc(r)}</div>`).join("")}</details>` : ""))).join("")
-      : `<div class="empty">No flips right now.<br><br>A flip needs 12 hours of prices, and proof from recorded sales that enough sells at the other auction house at the higher price.</div>`;
+      : `<div class="empty">No flips right now.<br><br>A flip needs 10 hours of prices, and proof from recorded sales that enough sells at the other auction house at the higher price.</div>`;
   } else if (state.tab === "sales") {
     renderSales();
     return;
