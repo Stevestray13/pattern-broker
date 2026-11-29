@@ -150,11 +150,20 @@ function trend(r) {
 }
 function pct(x) { return `${x > 0 ? "+" : ""}${Math.round(x * 100)}%`; }
 
+// The page's own version, filled in when the cloud publishes it. When data.json says a newer page is out
+// (the app was left open, or the phone kept an old copy), the page reloads itself.
+const BUILD = "__BUILD__";
 async function load() {
   try {
     const res = await fetch(`data.json?t=${Date.now()}`, { cache: "no-store" });
     if (!res.ok) throw new Error(res.status);
     state.data = await res.json();
+    if (state.data.build && BUILD !== "__" + "BUILD__" && state.data.build !== BUILD
+        && store.get("pb.reloadFor") !== state.data.build) {
+      store.set("pb.reloadFor", state.data.build);          // once per version: never a reload loop
+      location.replace(location.pathname + "?v=" + state.data.build);   // the address skips cached copies
+      return;
+    }
   } catch (e) {
     $("main").innerHTML = `<div class="empty">Couldn't load prices yet. The first hourly update may still be running.<br><br>
       <button class="pill" onclick="load()">Try again</button></div>`;
@@ -203,7 +212,7 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) load
 function renderHouses() {
   const kinds = Object.keys(state.data.houses);
   $("houses").innerHTML = kinds.map(k => `<button class="pill ${k === state.house ? "on" : ""}" data-h="${esc(k)}">${esc(k)}</button>`).join("")
-    + `<button class="pill" onclick="load()">↻ Refresh</button>`;
+    + `<button class="pill" onclick="location.reload()">↻ Refresh</button>`;
   $("houses").querySelectorAll("[data-h]").forEach(b => b.onclick = () => {
     state.house = b.dataset.h; store.set("pb.house", state.house); renderHouses(); render();
   });
