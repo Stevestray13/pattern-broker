@@ -135,6 +135,12 @@ So the cloud doesn't start from zero: with `[cloud]` repo and token set in `conf
 collected for the cloud's auction houses (never your trades: the repository is public). The cloud's next run
 merges it and removes the copy. Hours the cloud already has keep the cloud's data.
 
+### Items Blizzard's database doesn't know
+Blizzard's web database is missing thousands of WoW Forever items (no name, type or slot), so they can't be
+browsed by type in the app. The addon notes each item's details from the game when you scan or search at the
+auction house, play mode sends them with your scan, and the cloud fills the gaps on its next run (Blizzard's
+own details are kept where it has them). One full scan covers almost everything listed.
+
 ### Updating later
 Double-click `pc\install_update.bat`. It downloads the newest version from GitHub, installs the addon and
 updates the companion, keeping your settings, prices and history. Close WoW first, or `/reload` afterwards.

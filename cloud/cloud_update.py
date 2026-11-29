@@ -32,7 +32,8 @@ DB_GZ = ROOT / "history.sqlite.gz"     # restored from / saved to the 'data' bra
 DB = ROOT / "history.sqlite"
 SEED = ROOT / "history-seed.sqlite.xz"   # price history sent once from the PC companion ('seed' branch)
 SEED_DB = ROOT / "history-seed.sqlite"
-SEED_DONE = ROOT / "seed_merged"         # tells the workflow it can remove the 'seed' branch
+SEED_DONE = ROOT / "seed_merged"
+LIVE = ROOT / "live.json"                # your latest scan and the game's item details ('live' branch)         # tells the workflow it can remove the 'seed' branch
 OUT = ROOT / "site_out"
 NAME_LOOKUPS_PER_RUN = 400
 
@@ -88,6 +89,41 @@ def merge_seed(db, houses_cfg):
     SEED_DONE.touch()
     print(f"Merged the PC's history: {added.get('snapshots', 0)} snapshots, {added.get('prices', 0):,} hourly prices, "
           f"{added.get('daily', 0):,} daily rows.")
+
+
+def merge_game_items(db):
+    """Item details the addon read from the game, for items Blizzard's web database doesn't have (or has
+    no name for). Blizzard's own details are kept wherever it has them."""
+    if not LIVE.exists():
+        return
+    try:
+        items = json.loads(LIVE.read_text(encoding="utf-8")).get("items") or {}
+    except ValueError as err:
+        print(f"(live.json unreadable: {err})")
+        return
+    added = named = 0
+    with db:
+        for key, r in items.items():
+            if not isinstance(r, list) or len(r) < 10 or r[0] is None or not r[6]:
+                continue
+            item = int(key)
+            cls, sub, slot, quality, ilvl, req, name, type_name, sub_name, sell = r[:10]
+            cur = db.execute("INSERT OR IGNORE INTO item_info VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             (item, int(cls), int(sub or 0), slot or "", int(quality or 1), int(ilvl or 0), int(req or 0)))
+            added += cur.rowcount
+            level = int(req or 0) or min(60, int(ilvl or 0))
+            cur = db.execute("UPDATE item_names SET name=?, vendor=COALESCE(NULLIF(vendor, 0), ?), lvl=COALESCE(NULLIF(lvl, 0), ?) "
+                             "WHERE item=? AND (name IS NULL OR name='')", (name, int(sell or 0), level, item))
+            if not cur.rowcount:
+                cur = db.execute("INSERT OR IGNORE INTO item_names (item, name, checked, vendor, buy, lvl) VALUES (?, ?, ?, ?, ?, ?)",
+                                 (item, name, int(time.time()), int(sell or 0), 0, level))
+            named += cur.rowcount
+            if type_name:
+                db.execute("INSERT OR IGNORE INTO item_labels VALUES ('class', ?, ?)", (str(int(cls)), type_name))
+            if sub_name:
+                db.execute("INSERT OR IGNORE INTO item_labels VALUES ('sub', ?, ?)", (f"{int(cls)}.{int(sub or 0)}", sub_name))
+    if added or named:
+        print(f"Item details from the game: {added} new items, {named} names filled in.")
 
 
 def save_db(db):
@@ -193,6 +229,7 @@ def main():
     restore_db()
     db = pb.open_db(DB)
     merge_seed(db, houses_cfg)
+    merge_game_items(db)
     new_data = pb.fetch_all(api, db, houses_cfg)
     pb.prune(db, hourly_days=7, keep_days=90)
     try:
