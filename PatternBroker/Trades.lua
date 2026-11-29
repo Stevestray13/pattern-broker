@@ -308,14 +308,19 @@ function ns.TradeStats(itemID)
   return out
 end
 
--- Totals per reason: { [why] = { taken, closed, won, profit, expected } }, plus the overall total
+-- Totals per reason: { [why] = { taken, closed, won, profit, expected } }, plus the overall total, which also
+-- has: spent (paid for everything), received (from sales, after the cut), lost (deposits), and the units still
+-- held or selling with what they cost
 function ns.TradeTotals()
-  local by, all = {}, { taken = 0, closed = 0, won = 0, profit = 0, expected = 0 }
+  local by, all = {}, { taken = 0, closed = 0, won = 0, profit = 0, expected = 0, spent = 0, received = 0, lost = 0,
+                        held = 0, heldCost = 0 }
   for _, t in ipairs(trades()) do
     local why = t.why or "Your own pick"
     local r = by[why] or { taken = 0, closed = 0, won = 0, profit = 0, expected = 0 }
     by[why] = r
-    local profit, left = ns.TradeState(t)
+    local profit, left, _, each = ns.TradeState(t)
+    all.spent, all.received, all.lost = all.spent + (t.cost or 0), all.received + (t.got or 0), all.lost + (t.lost or 0)
+    if left > 0 then all.held, all.heldCost = all.held + left, all.heldCost + math.floor(each * left + 0.5) end
     for _, x in ipairs({ r, all }) do
       x.taken, x.profit = x.taken + 1, x.profit + profit
       if left <= 0 then

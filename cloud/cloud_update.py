@@ -185,6 +185,88 @@ def send_alerts(db, houses: dict, deals: dict, item_names: dict, watchlist: list
     print(f"Alerts sent: {sent}.")
 
 
+# --------------------------------------------------------------------------- your own auctions
+MINE_KEEP = 7 * 86400
+
+
+def track_my_auctions(db, houses_cfg) -> list[tuple[str, str]]:
+    """Check your auctions (sent by play mode) against the newest hourly snapshot of their house. An auction
+    first has to be seen in a snapshot (that also shows its number matches Blizzard's); when it is then gone
+    before its time is up and you didn't cancel it, it was bought. Returns the phone alerts to send:
+    [(title, message)]. States: waiting (not in a snapshot yet), listed, sold, expired, cancelled, unmatched
+    (never appeared: the numbers may not match)."""
+    alerts = []
+    mine = {}
+    if LIVE.exists():
+        try:
+            mine = json.loads(LIVE.read_text(encoding="utf-8")).get("mine") or {}
+        except ValueError:
+            mine = {}
+    names = pb.names(db)
+    house_of = {kind: house for kind, house in houses_cfg}
+    cut_of = lambda kind: pb.AH_CUT_NEUTRAL if kind == "Blackwater" else pb.AH_CUT
+    with db:
+        for key, m in mine.items():
+            if not isinstance(m, dict) or m.get("kind") not in house_of or not m.get("item"):
+                continue
+            db.execute("INSERT OR IGNORE INTO my_auctions (id, kind, item, qty, posted, state) VALUES (?, ?, ?, ?, ?, 'waiting')",
+                       (int(key), m["kind"], int(m["item"]), int(m.get("qty") or 1), int(m.get("posted") or 0)))
+            db.execute("UPDATE my_auctions SET expires=?, game_state=? WHERE id=?",
+                       (int(m.get("expires") or 0) or None, m.get("state"), int(key)))
+        now = int(time.time())
+        for kind, house in house_of.items():
+            snap = db.execute("SELECT MAX(ts) FROM snapshots WHERE house=?", (house,)).fetchone()[0]
+            if not snap:
+                continue
+            current = {a: (q, p) for a, q, p in db.execute("SELECT auction, qty, price FROM prev_auctions WHERE house=?", (house,))}
+            rows = db.execute("SELECT id, item, qty, posted, expires, game_state, state, seen_ts, seen_left, price, sold "
+                              "FROM my_auctions WHERE kind=? AND state IN ('waiting', 'listed')", (kind,)).fetchall()
+            for aid, item, qty, posted, expires, game, state, seen_ts, seen_left, price, sold in rows:
+                name = names.get(item) or f"Item {item}"
+                if game == "cancelled":
+                    db.execute("UPDATE my_auctions SET state='cancelled', done_ts=? WHERE id=?", (now, aid))
+                    continue
+                if aid in current:
+                    left, unit = current[aid]
+                    if state == "listed" and seen_left and left < seen_left:       # part of a stack was bought
+                        n = seen_left - left
+                        sold = (sold or 0) + n
+                        alerts.append((f"Sold {n}: {name}",
+                                       f"{kind}: {n} of {qty} sold at {pb.gold(unit)} each (about {pb.gold(round(unit * n * (1 - cut_of(kind))))} "
+                                       f"after the cut). {left} still listed."))
+                    db.execute("UPDATE my_auctions SET state='listed', seen_ts=?, seen_left=?, price=?, sold=? WHERE id=?",
+                               (snap, left, unit, sold or 0, aid))
+                elif state == "listed" and snap > (seen_ts or 0):
+                    left = seen_left or qty
+                    if expires and snap >= expires - 900:
+                        db.execute("UPDATE my_auctions SET state='expired', done_ts=? WHERE id=?", (snap, aid))
+                        alerts.append((f"Expired: {name}", f"{kind}: your {left} didn't sell and came back by mail. "
+                                                           f"Relist, or check the price."))
+                    else:
+                        db.execute("UPDATE my_auctions SET state='sold', sold=?, done_ts=? WHERE id=?",
+                                   ((sold or 0) + left, snap, aid))
+                        total = (price or 0) * left
+                        alerts.append((f"Sold: {name}", f"{kind}: {left} sold at {pb.gold(price or 0)} each, about "
+                                                        f"{pb.gold(round(total * (1 - cut_of(kind))))} after the cut. "
+                                                        f"Collect it from your mailbox."))
+                elif state == "waiting" and posted and snap - posted > 2 * 3600:
+                    db.execute("UPDATE my_auctions SET state=? , done_ts=? WHERE id=?",
+                               ("sold" if game == "sold" else "unmatched", snap, aid))
+        db.execute("DELETE FROM my_auctions WHERE done_ts IS NOT NULL AND done_ts < ?", (now - MINE_KEEP,))
+    unmatched = db.execute("SELECT COUNT(*) FROM my_auctions WHERE state='unmatched'").fetchone()[0]
+    listed = db.execute("SELECT COUNT(*) FROM my_auctions WHERE state='listed'").fetchone()[0]
+    print(f"Your auctions: {listed} listed, {len(alerts)} changes to report"
+          + (f", {unmatched} never found in Blizzard's data (auction numbers may not match)." if unmatched else "."))
+    return alerts
+
+
+def my_auctions_for_app(db) -> list:
+    """[[auction, item, house, units, units left, state, price each, expires, finished at, units sold]]"""
+    return [list(r) for r in db.execute(
+        "SELECT id, item, kind, qty, seen_left, state, price, expires, done_ts, sold FROM my_auctions "
+        "ORDER BY COALESCE(done_ts, 9e18) DESC, posted DESC")]
+
+
 # --------------------------------------------------------------------------- phone app data
 def write_app_data(db, houses: dict, deals: dict, item_names: dict, watchlist: list, region: str):
     data = {"generated": int(time.time()), "region": region, "houses": {}, "deals": deals,
@@ -197,6 +279,8 @@ def write_app_data(db, houses: dict, deals: dict, item_names: dict, watchlist: l
                            s["sell_day"], s["buy_day"], s["spark"], s.get("sold_hour"), s.get("sold_hour_value")]
             used.add(item)
         data["houses"][kind] = {"id": h["id"], "snapshot": h["snapshot"], "items": items}
+    data["mine"] = my_auctions_for_app(db)
+    used |= {r[1] for r in data["mine"]}
     data["names"] = {i: n for i, n in item_names.items() if i in used}
     # for browsing like the auction house: {item: [type, subtype, slot, rarity 0-7, item level, required level]}
     data["info"], data["labels"] = pb.item_details(db, used)
@@ -239,6 +323,7 @@ def main():
     except Exception as err:                        # lookups help the deal finder but aren't essential
         print(f"Item lookups skipped: {err}")
     houses, deals = pb.learn(db, houses_cfg)         # also scores earlier suggestions and logs these
+    mine_alerts = track_my_auctions(db, houses_cfg)
 
     watchlist = json.loads((ROOT / "watchlist.json").read_text(encoding="utf-8")) if (ROOT / "watchlist.json").exists() else []
     wanted = [d[0] for rows in deals.values() for d in rows] + [int(w["item"]) for w in watchlist]
@@ -251,8 +336,12 @@ def main():
     write_app_data(db, houses, deals, item_names, watchlist, region)
     repo = env("GITHUB_REPOSITORY", "you/pattern-broker")
     owner, _, name = repo.partition("/")
+    site = f"https://{owner}.github.io/{name}/"
+    if env("NTFY_TOPIC"):
+        for title, message in mine_alerts:
+            notify(env("NTFY_TOPIC"), title, message, site)
     if new_data:
-        send_alerts(db, houses, deals, item_names, watchlist, env("NTFY_TOPIC"), f"https://{owner}.github.io/{name}/")
+        send_alerts(db, houses, deals, item_names, watchlist, env("NTFY_TOPIC"), site)
     save_db(db)
 
 

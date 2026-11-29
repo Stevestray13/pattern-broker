@@ -290,6 +290,9 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS item_info (
   item INTEGER PRIMARY KEY, cls INTEGER, sub INTEGER, slot TEXT, quality INTEGER, ilvl INTEGER, req INTEGER);
 CREATE TABLE IF NOT EXISTS item_labels (kind TEXT, key TEXT, name TEXT, PRIMARY KEY (kind, key));
+CREATE TABLE IF NOT EXISTS my_auctions (
+  id INTEGER PRIMARY KEY, kind TEXT, item INTEGER, qty INTEGER, posted INTEGER, expires INTEGER, game_state TEXT,
+  state TEXT, seen_ts INTEGER, seen_left INTEGER, price INTEGER, sold INTEGER DEFAULT 0, done_ts INTEGER);
 CREATE TABLE IF NOT EXISTS predictions (
   id INTEGER PRIMARY KEY, source TEXT, ts INTEGER, due INTEGER, house INTEGER, kind TEXT, item INTEGER,
   label TEXT, sell_house INTEGER, sell_cut REAL, buy INTEGER, resale INTEGER, units INTEGER, conf INTEGER,
@@ -887,9 +890,9 @@ def context(s: dict, levels: dict | None, lvl: int, skip: str = "") -> tuple[lis
 
 
 FLIP_ONLY = True                    # only flips between auction houses: the least speculative kind of deal
-FLIP_MIN_HOURS = 12                 # hours of prices at the other house before a flip is suggested
+FLIP_MIN_HOURS = 10                 # hours of prices at the other house before a flip is suggested
 QUICK_FLIP_HOURS = 12               # a trip whose units sell within this long at the other house
-PRICE_SALES_HOURS = 12              # watched hours with sale prices needed before they are used
+PRICE_SALES_HOURS = 10              # watched hours with sale prices needed before they are used
 
 
 def trip_volume(o: dict, price: float, book: list[tuple[int, int]]) -> dict:
@@ -2126,6 +2129,30 @@ def read_game_items(cfg) -> dict:
     return out
 
 
+def read_my_auctions(cfg) -> dict:
+    """Your own auctions as the addon noted them at the auction house: {auction number: {item, qty, left,
+    kind, posted, expires, price, state}}. The cloud checks them against the hourly data for sales."""
+    out = {}
+    for path in saved_variables(cfg):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        at = text.find('["myAuctions"] = {')
+        if at < 0:
+            continue
+        try:
+            table, _ = lua_table(text, text.index("{", at))
+        except (ValueError, IndexError) as err:
+            print(f"(couldn't read your auctions from {path.name}: {err})")
+            continue
+        for auction, m in table.items():
+            if isinstance(m, dict) and m.get("item"):
+                out[str(int(auction))] = {k: m.get(k) for k in ("item", "qty", "left", "kind", "posted", "expires",
+                                                                  "price", "state")}
+    return out
+
+
 def github(token: str, method: str, path: str, body: dict | None = None) -> dict:
     req = urllib.request.Request(f"https://api.github.com{path}", method=method,
                                  data=json.dumps(body).encode() if body is not None else None,
@@ -2151,10 +2178,10 @@ def upload_branch(repo: str, token: str, branch: str, name: str, payload: bytes,
         github(token, "POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
 
 
-def upload_live(repo: str, token: str, scans: dict, items: dict | None = None):
+def upload_live(repo: str, token: str, scans: dict, items: dict | None = None, mine: dict | None = None):
     """Your latest scans on the 'live' branch as live.json, for the phone app, with the item details the
     game gave (the cloud adds the ones Blizzard's database lacks)."""
-    payload = json.dumps({"generated": int(time.time()), "houses": scans, "items": items or {}},
+    payload = json.dumps({"generated": int(time.time()), "houses": scans, "items": items or {}, "mine": mine or {}},
                          separators=(",", ":")).encode()
     upload_branch(repo, token, "live", "live.json", payload, "Your latest auction house scan")
 
@@ -2164,15 +2191,18 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
     token = cfg.get("cloud", "token", fallback="").strip()
     scans = {k: v for k, v in read_scans(cfg).items() if k in {kind for kind, _ in houses}}
     items = read_game_items(cfg)
-    if (not scans and not items) or (all(sent.get(k) == v["t"] for k, v in scans.items())
-                                     and len(items) <= sent.get("_items", 0)):
+    mine = read_my_auctions(cfg)
+    mine_key = json.dumps(mine, sort_keys=True)
+    if (not scans and not items and not mine) or (all(sent.get(k) == v["t"] for k, v in scans.items())
+                                                  and len(items) <= sent.get("_items", 0)
+                                                  and mine_key == sent.get("_mine", "{}")):
         return sent
     if not token or token.startswith("PUT_"):
         if not sent.get("_warned"):
             print("Found a full scan, but [cloud] token isn't set in config.ini, so it isn't sent to the phone app.")
         return {**sent, "_warned": 1}
     try:
-        upload_live(repo, token, scans, items)
+        upload_live(repo, token, scans, items, mine)
     except urllib.error.HTTPError as err:
         hint = " Check [cloud] token in config.ini (it needs Contents: Read and write)." if err.code in (401, 403, 404) else ""
         print(f"{datetime.now():%H:%M}  Couldn't send your scan to the phone app (GitHub said {err.code}).{hint}")
@@ -2184,7 +2214,11 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
                   f"({len(v['items']):,} items).")
     if len(items) > sent.get("_items", 0):
         print(f"{datetime.now():%H:%M}  Sent details of {len(items):,} items from the game.")
-    return {**sent, **{k: v["t"] for k, v in scans.items()}, "_items": len(items)}
+    if mine_key != sent.get("_mine", "{}"):
+        up = sum(1 for m in mine.values() if not m.get("state"))
+        print(f"{datetime.now():%H:%M}  Sent your auctions: {up} up, {len(mine) - up} finished. "
+              f"You'll get a phone alert when one sells.")
+    return {**sent, **{k: v["t"] for k, v in scans.items()}, "_items": len(items), "_mine": mine_key}
 
 
 SEED_HOURLY_DAYS = 7               # what the cloud keeps hour by hour; older days go as one row per day

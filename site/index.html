@@ -30,7 +30,7 @@
   .pill { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px;
     padding: 6px 14px; font-size: 14px; white-space: nowrap; cursor: pointer; }
   .pill.on { background: var(--gold); color: #1a1206; border-color: var(--gold); font-weight: 600; }
-  nav { display: grid; grid-template-columns: repeat(3, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
+  nav { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
     background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
   nav button { background: none; border: 0; color: var(--muted); padding: 10px 0 12px; font-size: 12px; cursor: pointer; }
   nav button b { display: block; font-size: 18px; margin-bottom: 2px; }
@@ -101,6 +101,7 @@
   <button data-tab="deals" class="on"><b>💰</b>Flips</button>
   <button data-tab="sales"><b>🧾</b>Sales</button>
   <button data-tab="search"><b>🔍</b>Browse</button>
+  <button data-tab="mine"><b>📦</b>Mine</button>
 </nav>
 <div class="sheet-bg" id="sheetBg"></div>
 <div class="sheet" id="sheet"></div>
@@ -232,10 +233,28 @@ function render() {
          · last hour ${lastHour(((state.data.houses[sellAt] || {}).items || {})[id])}`,
         `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`
         + ((reasons || []).length ? `<details><summary class="sub">Why</summary>${reasons.map(r => `<div class="sub">${esc(r)}</div>`).join("")}</details>` : ""))).join("")
-      : `<div class="empty">No flips right now.<br><br>A flip needs 12 hours of prices, and proof from recorded sales that enough sells at the other auction house at the higher price.</div>`;
+      : `<div class="empty">No flips right now.<br><br>A flip needs 10 hours of prices, and proof from recorded sales that enough sells at the other auction house at the higher price.</div>`;
   } else if (state.tab === "sales") {
     renderSales();
     return;
+  } else if (state.tab === "mine") {
+    // your own auctions, checked against every hourly snapshot. Row: [auction, item, house, units, units left,
+    // state, price each, expires, finished at, units sold]
+    const rows = state.data.mine || [];
+    const label = { waiting: "Waiting for the next hourly data", listed: "Listed", sold: "Sold", expired: "Expired: back in your mail",
+                    cancelled: "Cancelled", unmatched: "Not found in Blizzard's data" };
+    const cls = { sold: "good", expired: "bad", unmatched: "bad" };
+    const soldGold = rows.reduce((a, r) => a + (r[9] || 0) * (r[6] || 0) * (r[2] === "Blackwater" ? 0.85 : 0.95), 0);
+    const up = rows.filter(r => r[5] === "listed" || r[5] === "waiting");
+    m.innerHTML = rows.length ? `<div class="section">Your auctions · ${up.length} up · sold in the last week about ${money(soldGold)} after the cut</div>` +
+      rows.map(([aid, id, kind, qty, left, st, price, expires, done, sold]) => card(id,
+        `<span class="${cls[st] || ""}">${esc(label[st] || st)}</span>`,
+        `${esc(kind)} · ${qty} at ${price ? money(price) + " each" : "?"}`
+        + (sold && st !== "sold" ? ` · ${sold} sold so far` : "")
+        + (st === "listed" && expires ? ` · ends ${ago(2 * Date.now() / 1000 - expires).replace(" ago", "")} from now` : "")
+        + (done ? ` · ${ago(done)}` : ""))).join("")
+      : `<div class="empty">No auctions of yours yet.<br><br>Post something at the auction house with play mode running and type /reload:
+         it shows up here, and your phone gets an alert when it sells (within about an hour).</div>`;
   } else {
     renderBrowse();
     return;
