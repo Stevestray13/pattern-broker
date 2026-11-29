@@ -150,6 +150,11 @@ sale (cancel elsewhere and play mode won't know). The app's **Mine** tab lists t
 hour after the sale, when Blizzard publishes the next snapshot; the "Auction successful" mail stays the proof.
 Your auctions are in the public repository's data, like the prices.
 
+**Undercut check:** for each auction of yours that is up, the cloud counts the units listed cheaper than yours at
+that house and compares them with how many sell there a day. When more are ahead of yours than sell in a day,
+the Mine tab says **Relist**, with a price that leaves at most a day's sales ahead of you, and your phone gets one
+alert for it (cancelling loses the deposit, so check it's worth it).
+
 ### Updating later
 Double-click `pc\install_update.bat`. It downloads the newest version from GitHub, installs the addon and
 updates the companion, keeping your settings, prices and history. Close WoW first, or `/reload` afterwards.

@@ -189,7 +189,48 @@ def send_alerts(db, houses: dict, deals: dict, item_names: dict, watchlist: list
 MINE_KEEP = 7 * 86400
 
 
-def track_my_auctions(db, houses_cfg) -> list[tuple[str, str]]:
+def relist_price(book: list[tuple[int, int]], per_day: float) -> int | None:
+    """The price to relist at so that no more than a day's sales are listed cheaper than you: just under the
+    first listing beyond a day's worth of cheaper units. book = [(price each, units)] of the others."""
+    cum = 0
+    for price, units in sorted(book):
+        if cum + units > per_day:
+            return max(1, price - 1)
+        cum += units
+    return None
+
+
+def undercut_check(db, house: int, kind: str, stats: dict, names: dict, my_ids: set) -> list[tuple[str, str]]:
+    """For each of your listed auctions at this house: units listed cheaper than yours, how many sell a day
+    there, and when more are ahead of you than sell in a day, a relist price. One alert per auction."""
+    alerts = []
+    rows = db.execute("SELECT id, item, price, seen_left, advised FROM my_auctions WHERE kind=? AND state='listed'",
+                      (kind,)).fetchall()
+    for aid, item, price, left, advised in rows:
+        if not price:
+            continue
+        book = [(p, q) for a, p, q in db.execute("SELECT auction, price, qty FROM prev_auctions WHERE house=? AND item=? "
+                                                 "AND price IS NOT NULL", (house, item)) if a not in my_ids]
+        ahead = sum(q for p, q in book if p < price)
+        s = stats.get(item) or {}
+        per_day = s.get("sold_per_day") or 0.0
+        advice = None
+        if per_day > 0 and ahead > per_day:
+            advice = relist_price(book, per_day)
+            if advice is not None and advice >= price:
+                advice = None
+        db.execute("UPDATE my_auctions SET ahead=?, per_day=?, advice=?, advised=? WHERE id=?",
+                   (ahead, per_day, advice, (advised or 1) if advice else None, aid))
+        if advice and not advised:
+            name = names.get(item) or f"Item {item}"
+            alerts.append((f"Undercut: {name}",
+                           f"{kind}: {ahead} listed cheaper than your {pb.gold(price)}, and about {per_day:.0f} sell a day, "
+                           f"so yours may not sell before it ends. Relisting at {pb.gold(advice)} puts at most a day's sales "
+                           f"ahead of you (cancelling loses the deposit)."))
+    return alerts
+
+
+def track_my_auctions(db, houses_cfg, stats_by_kind: dict | None = None) -> list[tuple[str, str]]:
     """Check your auctions (sent by play mode) against the newest hourly snapshot of their house. An auction
     first has to be seen in a snapshot (that also shows its number matches Blizzard's); when it is then gone
     before its time is up and you didn't cancel it, it was bought. Returns the phone alerts to send:
@@ -252,6 +293,9 @@ def track_my_auctions(db, houses_cfg) -> list[tuple[str, str]]:
                 elif state == "waiting" and posted and snap - posted > 2 * 3600:
                     db.execute("UPDATE my_auctions SET state=? , done_ts=? WHERE id=?",
                                ("sold" if game == "sold" else "unmatched", snap, aid))
+        my_ids = {i for (i,) in db.execute("SELECT id FROM my_auctions")}
+        for kind, house in house_of.items():
+            alerts += undercut_check(db, house, kind, (stats_by_kind or {}).get(kind) or {}, names, my_ids)
         db.execute("DELETE FROM my_auctions WHERE done_ts IS NOT NULL AND done_ts < ?", (now - MINE_KEEP,))
     unmatched = db.execute("SELECT COUNT(*) FROM my_auctions WHERE state='unmatched'").fetchone()[0]
     listed = db.execute("SELECT COUNT(*) FROM my_auctions WHERE state='listed'").fetchone()[0]
@@ -261,9 +305,10 @@ def track_my_auctions(db, houses_cfg) -> list[tuple[str, str]]:
 
 
 def my_auctions_for_app(db) -> list:
-    """[[auction, item, house, units, units left, state, price each, expires, finished at, units sold]]"""
+    """[[auction, item, house, units, units left, state, price each, expires, finished at, units sold,
+    units listed cheaper, units sold a day there, suggested relist price]]"""
     return [list(r) for r in db.execute(
-        "SELECT id, item, kind, qty, seen_left, state, price, expires, done_ts, sold FROM my_auctions "
+        "SELECT id, item, kind, qty, seen_left, state, price, expires, done_ts, sold, ahead, per_day, advice FROM my_auctions "
         "ORDER BY COALESCE(done_ts, 9e18) DESC, posted DESC")]
 
 
@@ -323,7 +368,7 @@ def main():
     except Exception as err:                        # lookups help the deal finder but aren't essential
         print(f"Item lookups skipped: {err}")
     houses, deals = pb.learn(db, houses_cfg)         # also scores earlier suggestions and logs these
-    mine_alerts = track_my_auctions(db, houses_cfg)
+    mine_alerts = track_my_auctions(db, houses_cfg, {k: h["items"] for k, h in houses.items()})
 
     watchlist = json.loads((ROOT / "watchlist.json").read_text(encoding="utf-8")) if (ROOT / "watchlist.json").exists() else []
     wanted = [d[0] for rows in deals.values() for d in rows] + [int(w["item"]) for w in watchlist]
