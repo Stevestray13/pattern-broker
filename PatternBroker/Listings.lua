@@ -38,6 +38,7 @@ local function readOwned()
         mine()[a.auctionID] = m
       end
       seen[a.auctionID] = true
+      if m.state == "gone" then m.state, m.at = nil, nil end      -- still up: the list was briefly empty
       m.left, m.seen = a.quantity or m.left or m.qty, now
       m.price = a.buyoutAmount or m.price
       if a.timeLeftSeconds then m.expires = now + a.timeLeftSeconds end
@@ -46,7 +47,9 @@ local function readOwned()
     end
   end
   for id, m in pairs(mine()) do
-    if m.kind == kind and not seen[id] and not m.state then m.state, m.at = "gone", now end
+    -- an empty answer is often just the list not being loaded yet: only a list with something in it says
+    -- which of yours are gone
+    if n > 0 and m.kind == kind and not seen[id] and not m.state then m.state, m.at = "gone", now end
     if m.state and now - (m.at or now) > KEEP then mine()[id] = nil end
     if not m.state and m.expires and now - m.expires > KEEP then mine()[id] = nil end
   end
