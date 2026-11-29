@@ -109,11 +109,29 @@ local function itemFromLocation(loc)
   return ok and id or nil
 end
 
+-- Units of a trade that are neither sold nor up on the auction house
+local function unposted(t)
+  local listed = 0
+  for _, p in ipairs(t.posts) do if p.state == "listed" then listed = listed + (p.left or p.qty) end end
+  return t.qty - t.sold - listed
+end
+
+-- A listing is shared out over your trades of that item, oldest first, each taking the units it still holds,
+-- so 6 recipes bought as 6 trades get one listing each (and each its share of the deposit).
 local function notePost(itemID, qty, unitPrice, deposit)
-  if not itemID or #openTrades(itemID) == 0 then return end      -- only items you hold a trade in
-  local t = openTrades(itemID)[1]
-  t.posts[#t.posts + 1] = { t = ns.now(), qty = qty or 1, left = qty or 1, price = unitPrice, at = ns.HouseKind(),
-                            deposit = deposit or 0, state = "listed" }
+  local open = itemID and openTrades(itemID) or {}
+  if #open == 0 then return end                                  -- only items you hold a trade in
+  qty, deposit = qty or 1, deposit or 0
+  local left = qty
+  for i, t in ipairs(open) do
+    if left <= 0 then break end
+    local n = (i == #open) and left or math.min(left, math.max(0, unposted(t)))
+    if n > 0 then
+      t.posts[#t.posts + 1] = { t = ns.now(), qty = n, left = n, price = unitPrice, at = ns.HouseKind(),
+                                deposit = math.floor(deposit * n / qty + 0.5), state = "listed" }
+      left = left - n
+    end
+  end
   if ns.RefreshDeals then ns.RefreshDeals() end
 end
 
@@ -143,7 +161,8 @@ local function setupHooks()
   hook("PostItem", function(loc, duration, qty, bid, buyout)
     local id = itemFromLocation(loc)
     local ok, dep = pcall(C_AuctionHouse.CalculateItemDeposit, loc, duration, qty)
-    notePost(id, qty, buyout and math.floor(buyout / math.max(1, qty or 1) + 0.5) or nil, ok and dep or 0)
+    -- the buyout is for each one: posting 4 recipes at 65s 90c lists 4 auctions of 65s 90c
+    notePost(id, qty, buyout, ok and dep or 0)
   end)
 end
 
@@ -174,6 +193,18 @@ local function oldestPost(t, qty)
   for _, p in ipairs(t.posts) do
     if p.state == "listed" and (not best or ((p.left or p.qty) == qty and (best.left or best.qty) ~= qty)) then
       best = p
+    end
+  end
+  if best then return best end
+  -- older versions noted every listing of an item on its first trade: take one of the listings a trade
+  -- holds beyond its own units
+  for _, o in ipairs(trades()) do
+    if o ~= t and o.item == t.item and unposted(o) < 0 then
+      for _, p in ipairs(o.posts or {}) do
+        if p.state == "listed" and (not best or ((p.left or p.qty) == qty and (best.left or best.qty) ~= qty)) then
+          best = p
+        end
+      end
     end
   end
   return best
