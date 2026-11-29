@@ -391,8 +391,10 @@ end
 local function tradesStatus()
   local _, all = ns.TradeTotals()
   if all.taken == 0 then return "My trades - none yet" end
-  return string.format("My trades - %d taken, %d finished, %d made money, %s%s so far", all.taken, all.closed,
-    all.won, all.profit < 0 and "-" or "+", ns.Money(math.abs(all.profit)))
+  -- profit counts units sold (after the cut, less lost deposits); unsold units are shown at what they cost
+  return string.format("Total profit %s%s  ·  spent %s  ·  received %s  ·  %d unsold (cost %s)",
+    all.profit < 0 and "-" or "+", ns.Money(math.abs(all.profit)), ns.Money(all.spent), ns.Money(all.received),
+    all.held, ns.Money(all.heldCost))
 end
 
 local function weekendStatus()

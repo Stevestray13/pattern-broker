@@ -11,6 +11,7 @@ Core.lua
 Scan.lua
 Mail.lua
 Trades.lua
+Listings.lua
 Professions.lua
 Tooltip.lua
 Commands.lua

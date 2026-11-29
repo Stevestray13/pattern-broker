@@ -141,6 +141,15 @@ browsed by type in the app. The addon notes each item's details from the game wh
 auction house, play mode sends them with your scan, and the cloud fills the gaps on its next run (Blizzard's
 own details are kept where it has them). One full scan covers almost everything listed.
 
+### Phone alerts when your auctions sell
+With play mode running, the addon notes your own auctions at the auction house (by their auction number) and
+play mode sends them with your scan after `/reload`. Every hour the cloud checks them against Blizzard's data:
+gone before its time is up = bought, and your phone gets an ntfy alert ("Sold: …", or "Sold 8: …" when part of a
+stack goes); gone at its end time = expired. Cancelling at the auction house is noted, so it isn't reported as a
+sale (cancel elsewhere and play mode won't know). The app's **Mine** tab lists them. Alerts come up to about an
+hour after the sale, when Blizzard publishes the next snapshot; the "Auction successful" mail stays the proof.
+Your auctions are in the public repository's data, like the prices.
+
 ### Updating later
 Double-click `pc\install_update.bat`. It downloads the newest version from GitHub, installs the addon and
 updates the companion, keeping your settings, prices and history. Close WoW first, or `/reload` afterwards.
