@@ -312,7 +312,10 @@ NEW_COLUMNS = (("snapshots", "covered", "REAL DEFAULT 0"), ("daily", "n", "INTEG
                ("prices", "new", "INTEGER"), ("daily", "new", "INTEGER"),
                ("item_names", "vendor", "INTEGER"), ("item_names", "buy", "INTEGER"), ("item_names", "lvl", "INTEGER"),
                # 0.9: what the units that sold were listed at, in copper (NULL = not known)
-               ("prices", "sold_value", "INTEGER"), ("daily", "sold_value", "INTEGER"))
+               ("prices", "sold_value", "INTEGER"), ("daily", "sold_value", "INTEGER"),
+               # your auctions: units listed cheaper than yours, units sold a day there, suggested relist price
+               ("my_auctions", "ahead", "INTEGER"), ("my_auctions", "per_day", "REAL"),
+               ("my_auctions", "advice", "INTEGER"), ("my_auctions", "advised", "INTEGER"))
 MAX_WATCH_HOURS = 1.6               # two snapshots further apart than this are a gap
 
 
