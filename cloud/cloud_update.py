@@ -150,7 +150,7 @@ def send_alerts(db, houses: dict, deals: dict, item_names: dict, watchlist: list
 
 
 # --------------------------------------------------------------------------- phone app data
-def write_app_data(houses: dict, deals: dict, item_names: dict, watchlist: list, region: str):
+def write_app_data(db, houses: dict, deals: dict, item_names: dict, watchlist: list, region: str):
     data = {"generated": int(time.time()), "region": region, "houses": {}, "deals": deals,
             "names": {}, "watchlist": watchlist}
     used = set()
@@ -162,6 +162,8 @@ def write_app_data(houses: dict, deals: dict, item_names: dict, watchlist: list,
             used.add(item)
         data["houses"][kind] = {"id": h["id"], "snapshot": h["snapshot"], "items": items}
     data["names"] = {i: n for i, n in item_names.items() if i in used}
+    # for browsing like the auction house: {item: [type, subtype, slot, rarity 0-7, item level, required level]}
+    data["info"], data["labels"] = pb.item_details(db, used)
     (OUT / "data.json").write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
 
 
@@ -195,6 +197,7 @@ def main():
     pb.prune(db, hourly_days=7, keep_days=90)
     try:
         pb.fill_recipes(api, db)
+        pb.fill_item_info(api, db)                  # type, slot, rarity, levels: for browsing in the app
         pb.fill_names(api, db, [i for (i,) in db.execute("SELECT DISTINCT item FROM prev_auctions")], 1500)
     except Exception as err:                        # lookups help the deal finder but aren't essential
         print(f"Item lookups skipped: {err}")
@@ -208,7 +211,7 @@ def main():
     item_names = pb.names(db)
 
     pb.write_lua(OUT / "PatternBroker_Data.lua", houses, deals, item_names)
-    write_app_data(houses, deals, item_names, watchlist, region)
+    write_app_data(db, houses, deals, item_names, watchlist, region)
     repo = env("GITHUB_REPOSITORY", "you/pattern-broker")
     owner, _, name = repo.partition("/")
     if new_data:

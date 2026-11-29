@@ -12,7 +12,10 @@
 - **Your own full scans**: a full scan in game (Auctionator's Full Scan button or `/pb scan`) updates tooltips at
   once, and the phone app within a minute of `/reload` (with play mode running, step I).
 - **Phone app**: Flips (both directions, ranked), Sales (per day and last hour at each house, side by side) and
-  Search.
+  Browse: like the auction house, by type and subtype (Armor › Leather…), slot, level range and rarity, with
+  names coloured by rarity and sorting by price, level, name or sales. The cloud downloads the item details
+  from Blizzard once every two weeks (about 18,000 items in a minute). Items Blizzard has no details for are
+  under "Other".
 
 Nothing ever buys or sells for you: every purchase is your own click in game.
 
