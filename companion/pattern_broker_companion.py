@@ -887,9 +887,9 @@ def context(s: dict, levels: dict | None, lvl: int, skip: str = "") -> tuple[lis
 
 
 FLIP_ONLY = True                    # only flips between auction houses: the least speculative kind of deal
-FLIP_MIN_HOURS = 12                 # hours of prices at the other house before a flip is suggested
+FLIP_MIN_HOURS = 10                 # hours of prices at the other house before a flip is suggested
 QUICK_FLIP_HOURS = 12               # a trip whose units sell within this long at the other house
-PRICE_SALES_HOURS = 12              # watched hours with sale prices needed before they are used
+PRICE_SALES_HOURS = 10              # watched hours with sale prices needed before they are used
 
 
 def trip_volume(o: dict, price: float, book: list[tuple[int, int]]) -> dict:

@@ -194,7 +194,7 @@ weekend; item tooltips show it too. On the PC, `python pattern_broker_companion.
 ## The deal finder
 
 **Now set to flips only** (`FLIP_ONLY = True` in `companion/pattern_broker_companion.py`): only "Sell at
-Blackwater / Horde" is suggested. A flip needs 12 hours of prices and recorded sale prices at the other house
+Blackwater / Horde" is suggested. A flip needs 10 hours of prices and recorded sale prices at the other house
 showing that units sell there at the resale price or more. The other reasons below are switched off; set
 `FLIP_ONLY = False` to bring them back.
 
