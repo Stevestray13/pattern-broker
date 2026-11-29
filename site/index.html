@@ -68,6 +68,27 @@
   .grab { width: 40px; height: 4px; background: var(--line); border-radius: 4px; margin: 0 auto 10px; }
   code { background: var(--panel2); padding: 2px 6px; border-radius: 6px; }
   ol li { margin-bottom: 8px; }
+  /* browse like the auction house */
+  .q0 { color: #9d9d9d; } .q1 { color: var(--ink); } .q2 { color: #1eff00; } .q3 { color: #4a9cff; }
+  .q4 { color: #c069ff; } .q5 { color: #ff8000; } .q6, .q7 { color: #e6cc80; }
+  .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  .filters label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; min-width: 0; }
+  .filters select, .filters input { width: 100%; min-width: 0; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--ink); font-size: 15px; }
+  .levels { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+  .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; scrollbar-width: none; }
+  .chips .pill { padding: 5px 12px; font-size: 13px; }
+  .chips.sub .pill { background: var(--panel2); }
+  .chips.sub .pill.on { background: var(--gold); }
+  .count { color: var(--muted); font-size: 12px; margin: 2px 4px 8px; display: flex; justify-content: space-between; gap: 8px; }
+  .linkish { background: none; border: 0; color: var(--gold); font-size: 12px; cursor: pointer; padding: 0; }
+  .ahrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px; margin-bottom: 6px; cursor: pointer; }
+  .ahrow .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ahrow .price { text-align: right; font-weight: 600; white-space: nowrap; }
+  .ahrow .meta { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ahrow .avail { color: var(--muted); font-size: 12px; text-align: right; white-space: nowrap; }
+  .more { width: 100%; margin: 6px 0 12px; }
 </style>
 </head>
 <body>
@@ -79,13 +100,13 @@
 <nav id="nav">
   <button data-tab="deals" class="on"><b>💰</b>Flips</button>
   <button data-tab="sales"><b>🧾</b>Sales</button>
-  <button data-tab="search"><b>🔍</b>Search</button>
+  <button data-tab="search"><b>🔍</b>Browse</button>
 </nav>
 <div class="sheet-bg" id="sheetBg"></div>
 <div class="sheet" id="sheet"></div>
 
 <script>
-const state = { data: null, house: null, tab: "deals", query: "", live: null, liveUsed: {} };
+const state = { data: null, house: null, tab: "deals", query: "", live: null, liveUsed: {}, shown: 100 };
 // your own full scans (yours or Auctionator's), sent by the PC companion's play mode to the 'live' branch
 const REPO = (() => {
   const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "";
@@ -115,6 +136,9 @@ function ago(t) {
   return `${Math.round(d / 86400)} days ago`;
 }
 const nameOf = id => (state.data.names && state.data.names[id]) || `Item ${id}`;
+// item details, from Blizzard: [type, subtype, slot, rarity 0-7, item level, required level]
+const infoOf = id => (state.data.info || {})[id];
+const qClass = id => { const i = infoOf(id); return i ? `q${i[3]}` : ""; };
 const items = () => (state.data.houses[state.house] || {}).items || {};
 // item row = [lowest, market, units, avg14, avg3, soldPerDay, sellDay, buyDay, spark, soldLastHour, soldLastHourValue]
 const perDay = v => v ? (v >= 10 ? Math.round(v) : Math.round(v * 10) / 10) : 0;
@@ -189,7 +213,7 @@ function renderHouses() {
 }
 
 function card(id, right, sub, extra = "") {
-  return `<div class="card" data-id="${id}"><div class="line"><div class="name">${esc(nameOf(id))}</div><div class="big">${right}</div></div>
+  return `<div class="card" data-id="${id}"><div class="line"><div class="name ${qClass(id)}">${esc(nameOf(id))}</div><div class="big">${right}</div></div>
     <div class="sub">${sub}</div>${extra}</div>`;
 }
 
@@ -213,10 +237,8 @@ function render() {
     renderSales();
     return;
   } else {
-    m.innerHTML = `<input type="search" id="q" placeholder="Search items (name or ID)" value="${esc(state.query)}" autocomplete="off"><div id="results"></div>`;
-    const q = $("q");
-    q.oninput = () => { state.query = q.value; renderResults(); };
-    renderResults();
+    renderBrowse();
+    return;
   }
   m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
 }
@@ -246,16 +268,125 @@ function renderSales() {
   draw();
 }
 
-function renderResults() {
-  const it = items(), q = state.query.trim().toLowerCase();
-  let rows = Object.entries(it);
-  if (q) rows = rows.filter(([id]) => id === q || nameOf(id).toLowerCase().includes(q));
-  rows.sort((a, b) => (b[1][5] || 0) - (a[1][5] || 0) || b[1][2] - a[1][2]);
-  const shown = rows.slice(0, 60);
-  $("results").innerHTML = (q ? "" : `<div class="section">Best sellers</div>`) + (shown.length ? shown.map(([id, r]) =>
-    card(id, money(r[1]), `lowest ${money(r[0])} · ${r[2].toLocaleString()} listed${r[5] ? ` · sells ${r[5]}/day` : ""}`)).join("")
-    : `<div class="empty">Nothing found.</div>`);
-  $("results").querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+// ---------------------------------------------------------------------------------------- browse
+// Like the auction house: pick a type and subtype, then narrow by slot, level, rarity and name.
+// Types in the order the in-game auction house lists them (Blizzard's item class IDs).
+const TYPE_ORDER = [2, 4, 1, 0, 7, 6, 11, 9, 5, 15, 12, 13];
+const RARITY = ["Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Artifact", "Heirloom"];
+// slots in the order of the character sheet
+const SLOT_ORDER = ["HEAD", "NECK", "SHOULDER", "CLOAK", "CHEST", "ROBE", "BODY", "TABARD", "WRIST", "HAND", "WAIST", "LEGS", "FEET",
+  "FINGER", "TRINKET", "WEAPON", "TWOHWEAPON", "WEAPONMAINHAND", "WEAPONOFFHAND", "SHIELD", "HOLDABLE", "RANGED", "RANGEDRIGHT",
+  "THROWN", "RELIC", "AMMO", "BAG", "QUIVER"];
+const DEFAULT_FILTER = { type: "", sub: "", slot: "", min: "", max: "", rarity: "0", sort: "sells" };
+const filter = (() => {
+  try { return { ...DEFAULT_FILTER, ...JSON.parse(store.get("pb.browse") || "{}") }; } catch (e) { return { ...DEFAULT_FILTER }; }
+})();
+const saveFilter = () => store.set("pb.browse", JSON.stringify(filter));
+const label = (kind, key) => ((state.data.labels || {})[kind] || {})[key] || "";
+// the level needed to use it, or else its item level (for materials that roughly says who wants them)
+const levelOf = i => i ? (i[5] || Math.min(60, i[4])) : 0;
+
+function renderBrowse() {
+  const m = $("main"), it = items(), hasInfo = !!state.data.info;
+  // only what is listed at this auction house now, so there are no empty categories
+  const types = new Set(), subs = new Set(), slots = new Set();
+  let other = false;
+  for (const id in it) {
+    const i = infoOf(id);
+    if (!i) { other = true; continue; }
+    types.add(i[0]);
+    if (String(i[0]) === filter.type) {
+      subs.add(`${i[0]}.${i[1]}`);
+      if (i[2] && i[2] !== "NON_EQUIP") slots.add(i[2]);
+    }
+  }
+  const typeList = TYPE_ORDER.filter(t => types.has(t)).concat([...types].filter(t => !TYPE_ORDER.includes(t)).sort((a, b) => a - b));
+  // subtypes in Blizzard's order, as the auction house lists them (Miscellaneous, Cloth, Leather, Mail, Plate…)
+  const subList = [...subs].sort((a, b) => +a.split(".")[1] - +b.split(".")[1]);
+  const rank = k => { const n = SLOT_ORDER.indexOf(k); return n < 0 ? 99 : n; };
+  const slotList = [...slots].sort((a, b) => rank(a) - rank(b));
+  if (filter.sub && !subs.has(filter.sub)) filter.sub = "";
+  if (filter.slot && !slots.has(filter.slot)) filter.slot = "";
+  const chip = (attr, value, text, on) => `<button class="pill ${on ? "on" : ""}" data-${attr}="${esc(value)}">${esc(text)}</button>`;
+  const opt = (value, text, on) => `<option value="${esc(value)}" ${on ? "selected" : ""}>${esc(text)}</option>`;
+  const sorts = [["sells", "Best sellers"], ["price", "Price: low to high"], ["pricedesc", "Price: high to low"],
+    ["level", "Level: high to low"], ["name", "Name"], ["listed", "Most listed"]];
+  m.innerHTML = `<input type="search" id="q" placeholder="Search by name or item ID" value="${esc(state.query)}" autocomplete="off">
+    ${hasInfo ? `<div class="chips" id="types">${chip("type", "", "All", !filter.type)}${typeList.map(t =>
+        chip("type", t, label("class", t) || `Type ${t}`, String(t) === filter.type)).join("")}${other ? chip("type", "other", "Other", filter.type === "other") : ""}</div>
+      ${subList.length > 1 ? `<div class="chips sub" id="subs">${chip("sub", "", "All", !filter.sub)}${subList.map(k =>
+        chip("sub", k, label("sub", k) || k, k === filter.sub)).join("")}</div>` : ""}
+      <div class="filters">
+        ${slotList.length ? `<label>Slot<select id="slot">${opt("", "Any slot", !filter.slot)}${slotList.map(k =>
+          opt(k, label("slot", k) || k, k === filter.slot)).join("")}</select></label>` : ""}
+        <label>Level range<span class="levels"><input id="min" type="number" inputmode="numeric" min="0" max="60" placeholder="min" value="${esc(filter.min)}">–<input id="max" type="number" inputmode="numeric" min="0" max="60" placeholder="max" value="${esc(filter.max)}"></span></label>
+        <label>Rarity<select id="rarity">${RARITY.slice(0, 6).map((r, i) => opt(i, i ? `${r} or better` : "Any rarity", String(i) === filter.rarity)).join("")}</select></label>
+        <label>Sort by<select id="sort">${sorts.map(([k, t]) => opt(k, t, k === filter.sort)).join("")}</select></label>
+      </div>` : `<div class="sub" style="margin:0 2px 10px">Browsing by type, slot, level and rarity starts after the next hourly update.</div>`}
+    <div class="count" id="count"></div><div id="results"></div>`;
+
+  $("q").oninput = e => { state.query = e.target.value; state.shown = 100; drawBrowse(); };
+  m.querySelectorAll("[data-type]").forEach(b => b.onclick = () => {
+    filter.type = b.dataset.type; filter.sub = ""; filter.slot = ""; saveFilter(); state.shown = 100; renderBrowse();
+  });
+  m.querySelectorAll("[data-sub]").forEach(b => b.onclick = () => { filter.sub = b.dataset.sub; saveFilter(); state.shown = 100; renderBrowse(); });
+  for (const k of ["slot", "rarity", "sort", "min", "max"]) {
+    const el = $(k);
+    if (el) el[k === "min" || k === "max" ? "oninput" : "onchange"] = () => { filter[k] = el.value; saveFilter(); state.shown = 100; drawBrowse(); };
+  }
+  drawBrowse();
+  for (const row of ["types", "subs"]) {           // keep the chosen chip in view
+    const on = m.querySelector(`#${row} .on`), box = $(row);
+    if (on && box) box.scrollLeft = on.offsetLeft - box.clientWidth / 2 + on.clientWidth / 2;
+  }
+}
+
+function drawBrowse() {
+  const it = items(), q = state.query.trim().toLowerCase(), hasInfo = !!state.data.info;
+  const min = filter.min === "" ? null : +filter.min, max = filter.max === "" ? null : +filter.max, rarity = +filter.rarity || 0;
+  const rows = Object.entries(it).filter(([id]) => {
+    if (q && id !== q && !nameOf(id).toLowerCase().includes(q)) return false;
+    if (!hasInfo) return true;
+    const i = infoOf(id);
+    if (filter.type === "other") return !i;
+    if (!i) return !filter.type && min == null && max == null && !rarity;
+    if (filter.type && String(i[0]) !== filter.type) return false;
+    if (filter.sub && `${i[0]}.${i[1]}` !== filter.sub) return false;
+    if (filter.slot && i[2] !== filter.slot) return false;
+    if (rarity && i[3] < rarity) return false;
+    const lv = levelOf(i);
+    return (min == null || lv >= min) && (max == null || lv <= max);
+  });
+  const by = {
+    sells: (a, b) => (b[1][5] || 0) - (a[1][5] || 0) || b[1][2] - a[1][2],
+    price: (a, b) => a[1][0] - b[1][0],
+    pricedesc: (a, b) => b[1][0] - a[1][0],
+    level: (a, b) => levelOf(infoOf(b[0])) - levelOf(infoOf(a[0])) || a[1][0] - b[1][0],
+    name: (a, b) => nameOf(a[0]).localeCompare(nameOf(b[0])),
+    listed: (a, b) => b[1][2] - a[1][2],
+  };
+  rows.sort(by[filter.sort] || by.sells);
+  const narrowed = q || ["type", "sub", "slot", "min", "max", "rarity"].some(k => filter[k] !== DEFAULT_FILTER[k]);
+  $("count").innerHTML = `<span>${rows.length.toLocaleString()} item${rows.length === 1 ? "" : "s"} at ${esc(state.house)}</span>`
+    + (narrowed ? `<button class="linkish" id="reset">Clear filters</button>` : "");
+  const reset = $("reset");
+  if (reset) reset.onclick = () => {
+    Object.assign(filter, DEFAULT_FILTER, { sort: filter.sort }); state.query = ""; saveFilter(); state.shown = 100; renderBrowse();
+  };
+  const shown = rows.slice(0, state.shown);
+  $("results").innerHTML = shown.length ? shown.map(([id, r]) => {
+    const i = infoOf(id);
+    const what = i ? [i[2] && i[2] !== "NON_EQUIP" ? label("slot", i[2]) : "", label("sub", `${i[0]}.${i[1]}`) || label("class", i[0])]
+      .filter((x, n, a) => x && a.indexOf(x) === n).join(" · ") : "";
+    const lv = i ? (i[5] ? `Level ${i[5]}` : i[4] > 1 ? `iLvl ${i[4]}` : "") : "";
+    return `<div class="ahrow" data-id="${id}"><div class="name ${qClass(id)}">${esc(nameOf(id))}</div><div class="price">${money(r[0])}</div>
+      <div class="meta">${[lv, what].filter(Boolean).map(esc).join(" · ") || "&nbsp;"}</div>
+      <div class="avail">${r[2].toLocaleString()} listed${r[5] ? ` · ${perDay(r[5]).toLocaleString()}/day` : ""}</div></div>`;
+  }).join("") + (rows.length > shown.length ? `<button class="pill more" id="more">Show more (${(rows.length - shown.length).toLocaleString()} left)</button>` : "")
+    : `<div class="empty">Nothing found${narrowed ? ". Try fewer filters." : "."}</div>`;
+  const more = $("more");
+  if (more) more.onclick = () => { state.shown += 100; drawBrowse(); };
+  $("results").querySelectorAll("[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
 }
 
 function spark(points) {
@@ -275,7 +406,12 @@ function openItem(id) {
     .map(k => { const o = state.data.houses[k].items[id]; return o ? `<div class="stat"><div class="k">${esc(k)} market</div><div class="v">${money(o[1])}</div></div>
       <div class="stat"><div class="k">${esc(k)} sells per day</div><div class="v">${o[5] || "–"}</div></div>
       <div class="stat"><div class="k">${esc(k)} sold last hour</div><div class="v">${lastHour(o)}</div></div>` : ""; }).join("");
-  $("sheet").innerHTML = `<div class="grab"></div><h2>${esc(nameOf(id))}</h2><div class="sub">${esc(state.house)} auction house · item ${id}</div>
+  const info = infoOf(id);
+  const about = info ? [RARITY[info[3]] || "", info[2] && info[2] !== "NON_EQUIP" ? label("slot", info[2]) : "",
+    label("sub", `${info[0]}.${info[1]}`) || label("class", info[0]), info[5] ? `requires level ${info[5]}` : "",
+    info[4] ? `item level ${info[4]}` : ""].filter(Boolean).join(" · ") : "";
+  $("sheet").innerHTML = `<div class="grab"></div><h2 class="${qClass(id)}">${esc(nameOf(id))}</h2><div class="sub">${esc(state.house)} auction house · item ${id}</div>
+    ${about ? `<div class="sub">${esc(about)}</div>` : ""}
     <div class="grid">
       <div class="stat"><div class="k">Market now</div><div class="v">${money(r[1])}</div></div>
       <div class="stat"><div class="k">Lowest listed</div><div class="v">${money(r[0])}</div></div>

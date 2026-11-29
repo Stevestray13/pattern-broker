@@ -131,6 +131,23 @@ class Blizzard:
     def item_name(self, item_id: int) -> str:
         return self.item_info(item_id)[0]
 
+    def search_items(self, start: int) -> list[dict]:
+        """Up to 1,000 items with an ID of `start` or more, lowest IDs first: the whole item record each
+        (name, type, subtype, slot, rarity, levels, merchant prices). Names come in every language."""
+        query = urllib.parse.urlencode({"namespace": self.static, "id": f"[{start},]", "_pageSize": 1000, "orderby": "id"})
+        req = urllib.request.Request(f"{self.host}/data/wow/search/item?{query}",
+                                     headers={"Authorization": f"Bearer {self.token()}"})
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=120) as resp:
+                    return [r["data"] for r in json.load(resp).get("results") or [] if r.get("data")]
+            except urllib.error.HTTPError as err:
+                if err.code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(10 * (attempt + 1))
+                    continue
+                raise
+        return []
+
     def recipes(self) -> list[dict]:
         """Every recipe that makes an item: {id, name, profession, item, qty, reagents: [(item, qty)]}."""
         jobs = []
@@ -270,6 +287,9 @@ CREATE TABLE IF NOT EXISTS alerts_sent (key TEXT PRIMARY KEY, ts INTEGER);
 CREATE TABLE IF NOT EXISTS recipes (recipe INTEGER PRIMARY KEY, name TEXT, profession TEXT, item INTEGER, qty REAL);
 CREATE TABLE IF NOT EXISTS reagents (recipe INTEGER, item INTEGER, qty INTEGER, PRIMARY KEY (recipe, item));
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS item_info (
+  item INTEGER PRIMARY KEY, cls INTEGER, sub INTEGER, slot TEXT, quality INTEGER, ilvl INTEGER, req INTEGER);
+CREATE TABLE IF NOT EXISTS item_labels (kind TEXT, key TEXT, name TEXT, PRIMARY KEY (kind, key));
 CREATE TABLE IF NOT EXISTS predictions (
   id INTEGER PRIMARY KEY, source TEXT, ts INTEGER, due INTEGER, house INTEGER, kind TEXT, item INTEGER,
   label TEXT, sell_house INTEGER, sell_cut REAL, buy INTEGER, resale INTEGER, units INTEGER, conf INTEGER,
@@ -1509,6 +1529,66 @@ def replay(db, houses_cfg: list[tuple[str, int]], step: int = REPLAY_STEP) -> in
 
 def names(db) -> dict[int, str]:
     return {i: n for i, n in db.execute("SELECT item, name FROM item_names WHERE name != ''")}
+
+
+QUALITIES = ("POOR", "COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "ARTIFACT", "HEIRLOOM")
+ITEM_INFO_MAX_AGE = 14 * DAY
+
+
+def fill_item_info(api, db, force: bool = False):
+    """Type, subtype, slot, rarity and levels of every item (about 18,000, in 1,000s), once every two
+    weeks: for browsing the phone app like the auction house. Also fills in names and merchant prices
+    of items not looked up yet, which saves thousands of single lookups."""
+    row = db.execute("SELECT value FROM meta WHERE key='iteminfo'").fetchone()
+    if row and not force and time.time() - float(row[0]) < ITEM_INFO_MAX_AGE:
+        return
+    print("Downloading item details (a minute, once every two weeks)...")
+
+    def text(v):
+        if isinstance(v, dict):
+            return v.get(api.locale) or v.get("en_US") or next(iter(v.values()), "")
+        return v or ""
+    info, labels, names_rows, start = [], {}, [], 1
+    for _ in range(100):                                # 18 pages today; the limit only stops a runaway
+        page = api.search_items(start)
+        for d in page:
+            cls, sub = d.get("item_class") or {}, d.get("item_subclass") or {}
+            slot, quality = d.get("inventory_type") or {}, (d.get("quality") or {}).get("type")
+            c, sc = int(cls.get("id", -1)), int(sub.get("id", -1))
+            info.append((int(d["id"]), c, sc, slot.get("type") or "", QUALITIES.index(quality) if quality in QUALITIES else 1,
+                         int(d.get("level") or 0), int(d.get("required_level") or 0)))
+            labels[("class", str(c))] = text(cls.get("name"))
+            labels[("sub", f"{c}.{sc}")] = text(sub.get("name"))
+            if slot.get("type"):
+                labels[("slot", slot["type"])] = text(slot.get("name"))
+            qty = max(1, int(d.get("purchase_quantity") or 1))
+            level = int(d.get("required_level") or 0) or min(60, int(d.get("level") or 0))
+            names_rows.append((int(d["id"]), text(d.get("name")), int(time.time()), int(d.get("sell_price") or 0),
+                               int(d.get("purchase_price") or 0) // qty, level))
+        if len(page) < 1000:
+            break
+        start = int(page[-1]["id"]) + 1
+    if not info:
+        print("No item details came back; will try again next time.")
+        return
+    with db:
+        db.executemany("INSERT OR REPLACE INTO item_info VALUES (?, ?, ?, ?, ?, ?, ?)", info)
+        db.executemany("INSERT OR REPLACE INTO item_labels VALUES (?, ?, ?)", [(k, key, n) for (k, key), n in labels.items() if n])
+        db.executemany("INSERT OR IGNORE INTO item_names (item, name, checked, vendor, buy, lvl) VALUES (?, ?, ?, ?, ?, ?)",
+                       [r for r in names_rows if r[1]])
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('iteminfo', ?)", (str(time.time()),))
+    print(f"Item details: {len(info):,} items.")
+
+
+def item_details(db, items) -> tuple[dict, dict]:
+    """({item: [type, subtype, slot, rarity 0-7, item level, required level]} for `items`,
+    {"class": {id: name}, "sub": {"type.subtype": name}, "slot": {slot: name}})."""
+    wanted = {int(i) for i in items}
+    info = {i: [c, s, slot, q, il, rq] for i, c, s, slot, q, il, rq in db.execute("SELECT * FROM item_info") if i in wanted}
+    labels = {"class": {}, "sub": {}, "slot": {}}
+    for kind, key, name in db.execute("SELECT kind, key, name FROM item_labels"):
+        labels.setdefault(kind, {})[key] = name
+    return info, labels
 
 
 def vendor_prices(db) -> dict[int, tuple[int, int]]:
