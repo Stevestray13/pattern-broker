@@ -2102,6 +2102,30 @@ def read_scans(cfg) -> dict:
     return best
 
 
+def read_game_items(cfg) -> dict:
+    """Item details the addon read from the game: {item: [type id, subtype id, slot, rarity, item level,
+    required level, name, type name, subtype name, merchant price]}. They fill the gaps in Blizzard's
+    web database, which is missing thousands of WoW Forever items."""
+    out = {}
+    for path in saved_variables(cfg):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        at = text.find('["itemInfo"] = {')
+        if at < 0:
+            continue
+        try:
+            table, _ = lua_table(text, text.index("{", at))
+        except (ValueError, IndexError) as err:
+            print(f"(couldn't read item details from {path.name}: {err})")
+            continue
+        for item, r in table.items():
+            if isinstance(r, dict) and r.get(1) is not None and r.get(7):
+                out[int(item)] = [r.get(i) for i in range(1, 11)]
+    return out
+
+
 def github(token: str, method: str, path: str, body: dict | None = None) -> dict:
     req = urllib.request.Request(f"https://api.github.com{path}", method=method,
                                  data=json.dumps(body).encode() if body is not None else None,
@@ -2127,9 +2151,11 @@ def upload_branch(repo: str, token: str, branch: str, name: str, payload: bytes,
         github(token, "POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
 
 
-def upload_live(repo: str, token: str, scans: dict):
-    """Your latest scans on the 'live' branch as live.json, for the phone app."""
-    payload = json.dumps({"generated": int(time.time()), "houses": scans}, separators=(",", ":")).encode()
+def upload_live(repo: str, token: str, scans: dict, items: dict | None = None):
+    """Your latest scans on the 'live' branch as live.json, for the phone app, with the item details the
+    game gave (the cloud adds the ones Blizzard's database lacks)."""
+    payload = json.dumps({"generated": int(time.time()), "houses": scans, "items": items or {}},
+                         separators=(",", ":")).encode()
     upload_branch(repo, token, "live", "live.json", payload, "Your latest auction house scan")
 
 
@@ -2137,14 +2163,16 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
     """Upload scans newer than the ones already sent. Returns what has been sent now."""
     token = cfg.get("cloud", "token", fallback="").strip()
     scans = {k: v for k, v in read_scans(cfg).items() if k in {kind for kind, _ in houses}}
-    if not scans or all(sent.get(k) == v["t"] for k, v in scans.items()):
+    items = read_game_items(cfg)
+    if (not scans and not items) or (all(sent.get(k) == v["t"] for k, v in scans.items())
+                                     and len(items) <= sent.get("_items", 0)):
         return sent
     if not token or token.startswith("PUT_"):
         if not sent.get("_warned"):
             print("Found a full scan, but [cloud] token isn't set in config.ini, so it isn't sent to the phone app.")
         return {**sent, "_warned": 1}
     try:
-        upload_live(repo, token, scans)
+        upload_live(repo, token, scans, items)
     except urllib.error.HTTPError as err:
         hint = " Check [cloud] token in config.ini (it needs Contents: Read and write)." if err.code in (401, 403, 404) else ""
         print(f"{datetime.now():%H:%M}  Couldn't send your scan to the phone app (GitHub said {err.code}).{hint}")
@@ -2154,7 +2182,9 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
         if sent.get(kind) != v["t"]:
             print(f"{datetime.now():%H:%M}  Sent your {kind} scan from {when} to the phone app "
                   f"({len(v['items']):,} items).")
-    return {**sent, **{k: v["t"] for k, v in scans.items()}}
+    if len(items) > sent.get("_items", 0):
+        print(f"{datetime.now():%H:%M}  Sent details of {len(items):,} items from the game.")
+    return {**sent, **{k: v["t"] for k, v in scans.items()}, "_items": len(items)}
 
 
 SEED_HOURLY_DAYS = 7               # what the cloud keeps hour by hour; older days go as one row per day

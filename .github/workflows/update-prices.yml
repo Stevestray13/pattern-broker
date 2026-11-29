@@ -43,6 +43,12 @@ jobs:
             echo "PC history found ($(du -h history-seed.sqlite.xz | cut -f1)): merging it."
           fi
 
+      - name: Get your latest scan and the game's item details, if sent
+        run: |
+          if git fetch --depth=1 origin live 2>/dev/null; then
+            git show FETCH_HEAD:live.json > live.json || rm -f live.json
+          fi
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

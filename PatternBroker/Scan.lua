@@ -33,6 +33,7 @@ local function onBrowse()
     -- browse rows have no market price, so lowest stands in for it
     ns.Record(id, b.low, b.low, b.units, ns.SRC_SEARCH)
     ns.LearnName(id, ns.ItemName(id))
+    ns.NoteItem(id)
   end
 end
 
@@ -75,6 +76,52 @@ local function onItem(itemKey)
 end
 
 ---------------------------------------------------------------------------
+-- Item details from the game: Blizzard's web database is missing thousands of WoW Forever items
+-- (no name, type or slot), so the addon notes what the game knows and the companion sends it on.
+-- ns.db.itemInfo[itemID] = { type id, subtype id, slot, rarity, item level, required level,
+--                            name, type name, subtype name, merchant price }
+---------------------------------------------------------------------------
+local SLOT_FIX = { ["2HWEAPON"] = "TWOHWEAPON", [""] = "NON_EQUIP" }   -- the web database's names
+local pendingInfo, pendingCount, infoTimer, infoTries = {}, 0, nil, 0
+
+local function gameInfo(id)
+  local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  if not get then return nil end
+  local name, _, quality, ilvl, req, typeName, subName, _, equipLoc, _, sell, classID, subID = get(id)
+  if not name or not classID then return nil end
+  local slot = (equipLoc or ""):gsub("^INVTYPE_", "")
+  return { classID, subID or 0, SLOT_FIX[slot] or slot, quality or 1, ilvl or 0, req or 0,
+           name, typeName, subName, sell or 0 }
+end
+
+local retryInfo
+retryInfo = function()
+  infoTimer = nil
+  infoTries = infoTries + 1
+  for id in pairs(pendingInfo) do
+    local info = gameInfo(id)
+    if info then ns.db.itemInfo[id] = info; pendingInfo[id] = nil; pendingCount = pendingCount - 1 end
+  end
+  if pendingCount > 0 and infoTries < 12 and C_Timer then   -- the game loads item data in the background
+    infoTimer = C_Timer.NewTimer(5, retryInfo)
+  else
+    pendingInfo, pendingCount, infoTries = {}, 0, 0
+  end
+end
+
+function ns.NoteItem(id)
+  if not id or not ns.db then return end
+  ns.db.itemInfo = ns.db.itemInfo or {}
+  if ns.db.itemInfo[id] or pendingInfo[id] then return end
+  local info = gameInfo(id)
+  if info then ns.db.itemInfo[id] = info; return end
+  pendingInfo[id] = true
+  pendingCount = pendingCount + 1
+  if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+  if not infoTimer and C_Timer then infoTries = 0; infoTimer = C_Timer.NewTimer(5, retryInfo) end
+end
+
+---------------------------------------------------------------------------
 -- Full scan
 ---------------------------------------------------------------------------
 local function processReplicate()
@@ -107,6 +154,7 @@ local function processReplicate()
     ns.Record(itemID, low, market, units, ns.SRC_FULLSCAN)
     ns.LearnName(itemID, names[itemID])
     latest.items[itemID] = { low, market, units }
+    ns.NoteItem(itemID)
     items = items + 1
   end
   ns.db.lastScans = ns.db.lastScans or {}
