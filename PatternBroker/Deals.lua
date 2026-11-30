@@ -503,6 +503,7 @@ local function update()
   panel.empty:SetShown(n == 0)
   local hasAuctionator = auctionatorAPI() ~= nil
   panel.totals:SetShown(view == "trades")
+  if panel.hint then panel.hint:SetShown(view ~= "trades") end   -- the totals line needs the whole width
   panel.searchAll:SetShown(view == "deals" and n > 0 and hasAuctionator and atAH)
   panel.saveList:SetShown(view == "deals" and n > 0 and hasAuctionator)
   panel.saveList:ClearAllPoints()
@@ -865,9 +866,9 @@ local function createPanel()
   panel.saveList:SetScript("OnLeave", function() GameTooltip:Hide() end)
   panel.saveList:Hide()
 
-  local hint = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-  hint:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -12, 14)
-  hint:SetText("Click a column to sort. /reload loads new prices.")
+  panel.hint = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+  panel.hint:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -12, 14)
+  panel.hint:SetText("Click a column to sort. /reload loads new prices.")
 
   panel:SetScript("OnShow", refresh)
   panel:SetScript("OnHide", function() ns.HideWhy() end)
