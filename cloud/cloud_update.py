@@ -194,7 +194,23 @@ def send_alerts(db, houses: dict, deals: dict, item_names: dict, watchlist: list
 
 
 # --------------------------------------------------------------------------- your own auctions
-MINE_KEEP = 7 * 86400
+MINE_KEEP = 30 * 86400            # finished auctions stay in the app (the Sold tab) this long
+
+
+def trade_costs() -> dict:
+    """{item: what you paid each, on average}, sent by play mode from your trades."""
+    try:
+        return {int(k): int(v) for k, v in (json.loads(LIVE.read_text(encoding="utf-8")).get("costs") or {}).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def profit_text(item: int, units: int, net: float, costs: dict) -> str:
+    cost = costs.get(item)
+    if not cost:
+        return ""
+    profit = round(net - cost * units)
+    return f" Profit about {'-' if profit < 0 else ''}{pb.gold(abs(profit))} (you paid {pb.gold(cost)} each)."
 
 
 def relist_price(book: list[tuple[int, int]], per_day: float) -> int | None:
@@ -252,6 +268,7 @@ def track_my_auctions(db, houses_cfg, stats_by_kind: dict | None = None) -> list
         except ValueError:
             mine = {}
     names = pb.names(db)
+    costs = trade_costs()
     house_of = {kind: house for kind, house in houses_cfg}
     cut_of = lambda kind: pb.AH_CUT_NEUTRAL if kind == "Blackwater" else pb.AH_CUT
     with db:
@@ -282,7 +299,8 @@ def track_my_auctions(db, houses_cfg, stats_by_kind: dict | None = None) -> list
                         sold = (sold or 0) + n
                         alerts.append((f"Sold {n}: {name}",
                                        f"{kind}: {n} of {qty} sold at {pb.gold(unit)} each (about {pb.gold(round(unit * n * (1 - cut_of(kind))))} "
-                                       f"after the cut). {left} still listed."))
+                                       f"after the cut). {left} still listed."
+                                       + profit_text(item, n, unit * n * (1 - cut_of(kind)), costs)))
                     db.execute("UPDATE my_auctions SET state='listed', seen_ts=?, seen_left=?, price=?, sold=? WHERE id=?",
                                (snap, left, unit, sold or 0, aid))
                 elif state == "listed" and snap > (seen_ts or 0):
@@ -297,7 +315,8 @@ def track_my_auctions(db, houses_cfg, stats_by_kind: dict | None = None) -> list
                         total = (price or 0) * left
                         alerts.append((f"Sold: {name}", f"{kind}: {left} sold at {pb.gold(price or 0)} each, about "
                                                         f"{pb.gold(round(total * (1 - cut_of(kind))))} after the cut. "
-                                                        f"Collect it from your mailbox."))
+                                                        f"Collect it from your mailbox."
+                                                        + profit_text(item, left, total * (1 - cut_of(kind)), costs)))
                 elif state == "waiting" and posted and snap - posted > 2 * 3600:
                     db.execute("UPDATE my_auctions SET state=? , done_ts=? WHERE id=?",
                                ("sold" if game == "sold" else "unmatched", snap, aid))
@@ -333,6 +352,8 @@ def write_app_data(db, houses: dict, deals: dict, item_names: dict, watchlist: l
             used.add(item)
         data["houses"][kind] = {"id": h["id"], "snapshot": h["snapshot"], "items": items}
     data["mine"] = my_auctions_for_app(db)
+    costs = trade_costs()
+    data["costs"] = {r[1]: costs[r[1]] for r in data["mine"] if r[1] in costs}    # what you paid each, for profit
     used |= {r[1] for r in data["mine"]}
     data["names"] = {i: n for i, n in item_names.items() if i in used}
     # for browsing like the auction house: {item: [type, subtype, slot, rarity 0-7, item level, required level]}
