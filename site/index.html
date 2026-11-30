@@ -45,6 +45,8 @@
   .good { color: var(--good); } .bad { color: var(--bad); }
   .conf { height: 4px; background: var(--panel2); border-radius: 4px; margin-top: 8px; overflow: hidden; }
   .conf i { display: block; height: 100%; background: var(--gold); }
+  .vol { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; margin-right: 4px; border-radius: 8px;
+    background: var(--gold); color: #1a1206; vertical-align: 1px; }
   .g { color: var(--gold); } .s { color: var(--silver); } .c { color: var(--copper); }
   .empty { color: var(--muted); text-align: center; padding: 40px 16px; }
   .section { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .8px; margin: 16px 4px 8px; }
@@ -213,6 +215,11 @@ function renderHouses() {
     `${esc(k)}: ${state.liveUsed[k] ? `your scan ${ago(state.liveUsed[k])}` : ago(x.snapshot)}`).join("<br>");
 }
 
+// Volume, graded as the companion grades it: units a day sold at the deal's price at the house you sell at
+const volumeOf = perDayAt => perDayAt >= 1000 ? ["Very high volume", 1.5] : perDayAt >= 100 ? ["High volume", 1.25] : ["", 1];
+const score = d => d[4] * d[5] * volumeOf(d[9] || 0)[1];
+const volumeBadge = perDayAt => { const [label] = volumeOf(perDayAt || 0); return label ? `<span class="vol">${label}</span> ` : ""; };
+
 function card(id, right, sub, extra = "") {
   return `<div class="card" data-id="${id}"><div class="line"><div class="name ${qClass(id)}">${esc(nameOf(id))}</div><div class="big">${right}</div></div>
     <div class="sub">${sub}</div>${extra}</div>`;
@@ -225,10 +232,11 @@ function render() {
     // every flip from both houses, most profit first. Deal row: [item, buy price, sell price, units, profit,
     // confidence, why, reasons, house to sell at, units a day sold there at the price or more, their value a day]
     const flips = Object.entries(state.data.deals || {}).flatMap(([buyAt, rows]) => rows.filter(d => d[8]).map(d => [buyAt, d]));
-    flips.sort((a, b) => b[1][4] - a[1][4] || (b[1][10] || 0) - (a[1][10] || 0));
+    // ranked like the companion ranks each house: profit x confidence, lifted for items that sell in bulk
+    flips.sort((a, b) => score(b[1]) - score(a[1]) || b[1][4] - a[1][4]);
     m.innerHTML = flips.length ? `<div class="section">Buy at one auction house, sell at the other</div>` + flips.map(([buyAt, [id, low, sell, units, profit, conf, why, reasons, sellAt, perDayAt, valueAt]]) =>
       card(id, `<span class="good">+${money(profit)}</span>`,
-        `Buy ${units} at <b>${esc(buyAt)}</b> ${money(low)} → sell at <b>${esc(sellAt)}</b> ${money(sell)}<br>
+        `${volumeBadge(perDayAt)}Buy ${units} at <b>${esc(buyAt)}</b> ${money(low)} → sell at <b>${esc(sellAt)}</b> ${money(sell)}<br>
          Sells there at that price: <b>${perDay(perDayAt)}</b> a day (${money(valueAt || 0)})
          · last hour ${lastHour(((state.data.houses[sellAt] || {}).items || {})[id])}`,
         `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`

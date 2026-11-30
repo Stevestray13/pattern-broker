@@ -898,6 +898,44 @@ QUICK_FLIP_HOURS = 12               # a trip whose units sell within this long a
 PRICE_SALES_HOURS = 10              # watched hours with sale prices needed before they are used
 
 
+# Volume: cheap items that sell slowly aren't worth the trip, and items that sell in bulk are the safest.
+LOW_VOLUME_PER_DAY = 10             # under this many a day sold at your price is slow...
+CHEAP_RESALE = 2 * 10000            # ...and slow items selling for under 2g are left out
+GEAR_BARGAIN_RESALE = 5 * 10000     # except armour and weapons worth 5g or more...
+GEAR_BARGAIN_SHARE = 0.6            # ...that can be bought for 60% of that or less
+GEAR_CLASSES = (2, 4)               # Blizzard's item classes: weapons, armour
+MIN_FLIP_PROFIT = 20 * 100          # 20s: smaller deals aren't worth the trip
+HIGH_VOLUME, VERY_HIGH_VOLUME = 100, 1000      # sold a day at your price
+VOLUME_BOOST = {VERY_HIGH_VOLUME: 1.5, HIGH_VOLUME: 1.25}     # ranking: profit x confidence x this
+
+
+def deal_per_day(row: list) -> float:
+    """Units a day sold at the deal's price: for flips at the other house, otherwise there is no figure."""
+    return (row[9] or 0) if len(row) > 9 else 0
+
+
+def volume_label(per_day_at: float) -> str:
+    return ("Very high volume" if per_day_at >= VERY_HIGH_VOLUME else
+            "High volume" if per_day_at >= HIGH_VOLUME else "")
+
+
+def volume_boost(per_day_at: float) -> float:
+    return next((b for v, b in sorted(VOLUME_BOOST.items(), reverse=True) if per_day_at >= v), 1.0)
+
+
+def keep_deal(row: list, item_class: int | None) -> bool:
+    """Leave out deals too small to bother with, and cheap items that sell slowly, unless it's armour or a
+    weapon worth something bought well under its price."""
+    low, resale, profit = row[1], row[2], row[4]
+    if len(row) <= 9:                # not a flip: no figure for sales at the price, so only the profit rule
+        return profit >= MIN_FLIP_PROFIT
+    if item_class in GEAR_CLASSES and resale >= GEAR_BARGAIN_RESALE and low <= resale * GEAR_BARGAIN_SHARE:
+        return True
+    if profit < MIN_FLIP_PROFIT:
+        return False
+    return not (deal_per_day(row) < LOW_VOLUME_PER_DAY and resale < CHEAP_RESALE)
+
+
 def trip_volume(o: dict, price: float, book: list[tuple[int, int]]) -> dict:
     """How well an item sells at the other house at `price`: units a day sold at that price or above (from
     the listed price of what sold, recorded from 0.9 on; until enough hours have it, all sales), units listed
@@ -1131,6 +1169,7 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
     record = None if replay else track_record(db, now)
     out_houses, out_deals = {}, {}
     item_levels = {i: l for i, l in db.execute("SELECT item, lvl FROM item_names WHERE lvl > 0")}
+    item_class = dict(db.execute("SELECT item, cls FROM item_info"))
     for kind, house_id in houses:
         snap = db.execute("SELECT MAX(ts) FROM snapshots WHERE house=? AND ts<=?", (house_id, now)).fetchone()[0]
         if not snap:
@@ -1189,10 +1228,14 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
             if row:
                 rows.append(row)
                 meta[item] = (c[0]["label"], c[0]["raw_shown"])
-        if FLIP_ONLY:       # most profit first; it is already capped at a day of proven sales at the price
-            rows.sort(key=lambda d: (d[4], d[10] if len(d) > 10 and d[10] else 0), reverse=True)
-        else:
-            rows.sort(key=lambda d: d[4] * d[5], reverse=True)
+        rows = [r for r in rows if keep_deal(r, item_class.get(r[0]))]
+        for r in rows:
+            label = volume_label(deal_per_day(r))
+            if label:
+                r[7].insert(0, f"{label}: about {per_day(deal_per_day(r))} sell a day "
+                               f"{'there ' if len(r) > 8 else ''}at this price or more, so yours go quickly.")
+        # profit x confidence, lifted for items that sell in bulk
+        rows.sort(key=lambda d: (d[4] * d[5] * volume_boost(deal_per_day(d)), d[4]), reverse=True)
         out_deals[kind] = rows[:DEALS_PER_HOUSE]
         h["crafts"] = [] if FLIP_ONLY else find_crafts(stats, recipes, vendor, item_names, cut, levels, item_levels)
         raw_crafts = {}
