@@ -400,12 +400,20 @@ local function fillTradeRow(row, d)
   cells.reason:SetText(d.reason)
 end
 
+-- Short header for My trades; the money totals go on their own line at the bottom, where the
+-- house buttons can't cover them
 local function tradesStatus()
   local _, all = ns.TradeTotals()
   if all.taken == 0 then return "My trades - none yet" end
-  -- profit counts units sold (after the cut, less lost deposits); unsold units are shown at what they cost
-  return string.format("Total profit %s%s  ·  spent %s  ·  received %s  ·  %d unsold (cost %s)",
-    all.profit < 0 and "-" or "+", ns.Money(math.abs(all.profit)), ns.Money(all.spent), ns.Money(all.received),
+  return string.format("My trades - %d", all.taken)
+end
+
+-- profit counts units sold (after the cut, less lost deposits); unsold units are shown at what they cost
+local function tradesTotals()
+  local _, all = ns.TradeTotals()
+  if all.taken == 0 then return "" end
+  return string.format("Spent %s  ·  Received back %s  ·  Profit %s%s  ·  %d unsold (cost %s)",
+    ns.Money(all.spent), ns.Money(all.received), all.profit < 0 and "-" or "+", ns.Money(math.abs(all.profit)),
     all.held, ns.Money(all.heldCost))
 end
 
@@ -463,6 +471,7 @@ local function update()
   local age = house and ns.Ago(house.snapshot)
   if view == "trades" then
     panel.status:SetText(tradesStatus())
+    panel.totals:SetText(tradesTotals())
     panel.empty:SetText(n > 0 and "" or "No trades yet.\nWhen you buy at the auction house, the purchase is tracked here "
       .. "until it sells.\nBought something the addon didn't see? Right-click it in the Deals list.")
   elseif house and view == "weekend" then
@@ -493,6 +502,7 @@ local function update()
   end
   panel.empty:SetShown(n == 0)
   local hasAuctionator = auctionatorAPI() ~= nil
+  panel.totals:SetShown(view == "trades")
   panel.searchAll:SetShown(view == "deals" and n > 0 and hasAuctionator and atAH)
   panel.saveList:SetShown(view == "deals" and n > 0 and hasAuctionator)
   panel.saveList:ClearAllPoints()
@@ -826,6 +836,12 @@ local function createPanel()
   panel.empty = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
   panel.empty:SetPoint("CENTER", panel, "CENTER", 0, 10)
   panel.empty:SetJustifyH("CENTER")
+
+  panel.totals = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+  panel.totals:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 12, 12)
+  panel.totals:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -12, 12)
+  panel.totals:SetJustifyH("LEFT")
+  panel.totals:Hide()
 
   panel.searchAll = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
   panel.searchAll:SetSize(200, 22)
