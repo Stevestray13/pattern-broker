@@ -30,7 +30,7 @@
   .pill { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px;
     padding: 6px 14px; font-size: 14px; white-space: nowrap; cursor: pointer; }
   .pill.on { background: var(--gold); color: #1a1206; border-color: var(--gold); font-weight: 600; }
-  nav { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
+  nav { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
     background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
   nav button { background: none; border: 0; color: var(--muted); padding: 10px 0 12px; font-size: 12px; cursor: pointer; }
   nav button b { display: block; font-size: 18px; margin-bottom: 2px; }
@@ -104,6 +104,7 @@
   <button data-tab="sales"><b>🧾</b>Sales</button>
   <button data-tab="search"><b>🔍</b>Browse</button>
   <button data-tab="mine"><b>📦</b>Mine</button>
+  <button data-tab="sold"><b>💸</b>Sold</button>
 </nav>
 <div class="sheet-bg" id="sheetBg"></div>
 <div class="sheet" id="sheet"></div>
@@ -255,26 +256,11 @@ function render() {
     renderSales();
     return;
   } else if (state.tab === "mine") {
-    // your own auctions, checked against every hourly snapshot. Row: [auction, item, house, units, units left,
-    // state, price each, expires, finished at, units sold]
-    const rows = state.data.mine || [];
-    const label = { waiting: "Waiting for the next hourly data", listed: "Listed", sold: "Sold", expired: "Expired: back in your mail",
-                    cancelled: "Cancelled", unmatched: "Not found in Blizzard's data" };
-    const cls = { sold: "good", expired: "bad", unmatched: "bad" };
-    const soldGold = rows.reduce((a, r) => a + (r[9] || 0) * (r[6] || 0) * (r[2] === "Blackwater" ? 0.85 : 0.95), 0);
-    const up = rows.filter(r => r[5] === "listed" || r[5] === "waiting");
-    m.innerHTML = rows.length ? `<div class="section">Your auctions · ${up.length} up · sold in the last week about ${money(soldGold)} after the cut</div>` +
-      rows.map(([aid, id, kind, qty, left, st, price, expires, done, sold, ahead, perDayThere, advice]) => card(id,
-        `<span class="${advice ? "bad" : cls[st] || ""}">${esc(advice ? "Relist" : label[st] || st)}</span>`,
-        `${esc(kind)} · ${qty} at ${price ? money(price) + " each" : "?"}`
-        + (sold && st !== "sold" ? ` · ${sold} sold so far` : "")
-        + (st === "listed" && expires ? ` · ends ${ago(2 * Date.now() / 1000 - expires).replace(" ago", "")} from now` : "")
-        + (done ? ` · ${ago(done)}` : "")
-        + (st === "listed" && ahead != null ? `<br><b>${ahead}</b> listed cheaper than yours · about <b>${perDay(perDayThere)}</b> sell a day` : "")
-        + (advice ? `<br><span class="bad">More are ahead of yours than sell in a day.</span> Relist at <b>${money(advice)}</b>
-            to have at most a day's sales ahead (cancelling loses the deposit).` : ""))).join("")
-      : `<div class="empty">No auctions of yours yet.<br><br>Post something at the auction house with play mode running and type /reload:
-         it shows up here, and your phone gets an alert when it sells (within about an hour).</div>`;
+    renderMine();
+    return;
+  } else if (state.tab === "sold") {
+    renderSold();
+    return;
   } else {
     renderBrowse();
     return;
@@ -426,6 +412,81 @@ function drawBrowse() {
   const more = $("more");
   if (more) more.onclick = () => { state.shown += 100; drawBrowse(); };
   $("results").querySelectorAll("[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+}
+
+// ---------------------------------------------------------------- your auctions
+// Row: [auction, item, house, units, units left, state, price each, expires, finished at, units sold,
+//       units listed cheaper, units sold a day there, suggested relist price]
+const MINE_FILTERS = [["all", "All"], ["listed", "Listed"], ["relist", "Relist"], ["waiting", "Waiting"],
+                      ["expired", "Expired"], ["cancelled", "Cancelled"], ["unmatched", "Not found"]];
+const mineKind = r => r[12] ? "relist" : r[5];
+const cutOf = kind => kind === "Blackwater" ? 0.15 : 0.05;
+const signed = c => `${c < 0 ? "-" : "+"}${money(Math.abs(c))}`;
+function chipRow(id, list, current, counts) {
+  return `<div class="chips" id="${id}">` + list.map(([k, label]) =>
+    `<button class="pill ${k === current ? "on" : ""}" data-k="${k}">${label}${counts && counts[k] != null ? ` ${counts[k]}` : ""}</button>`).join("") + `</div>`;
+}
+
+function renderMine() {
+  const m = $("main");
+  const rows = (state.data.mine || []).filter(r => r[5] !== "sold");      // sold ones are on the Sold tab
+  const counts = { all: rows.length };
+  rows.forEach(r => { counts[mineKind(r)] = (counts[mineKind(r)] || 0) + 1; });
+  const filter = store.get("pb.mineFilter") || "all";
+  const shown = rows.filter(r => filter === "all" || mineKind(r) === filter);
+  const label = { waiting: "Waiting for the next hourly data", listed: "Listed", expired: "Expired: back in your mail",
+                  cancelled: "Cancelled", unmatched: "Not found in Blizzard's data", relist: "Relist" };
+  const cls = { relist: "bad", expired: "bad", unmatched: "bad" };
+  m.innerHTML = chipRow("mineChips", MINE_FILTERS.filter(([k]) => k === "all" || counts[k]), filter, counts)
+    + (shown.length ? shown.map(r => {
+        const [aid, id, kind, qty, left, st, price, expires, done, sold, ahead, perDayThere, advice] = r;
+        const k = mineKind(r);
+        return card(id, `<span class="${cls[k] || ""}">${esc(label[k] || k)}</span>`,
+          `${esc(kind)} · ${left != null && left !== qty ? `${left} of ${qty}` : qty} at ${price ? money(price) + " each" : "?"}`
+          + (sold ? ` · ${sold} sold so far` : "")
+          + ((st === "listed" || st === "waiting") && expires ? ` · ends in ${ago(2 * Date.now() / 1000 - expires).replace(" ago", "")}` : "")
+          + (done ? ` · ${ago(done)}` : "")
+          + (st === "listed" && ahead != null ? `<br><b>${ahead}</b> listed cheaper than yours · about <b>${perDay(perDayThere)}</b> sell a day` : "")
+          + (advice ? `<br><span class="bad">More are ahead of yours than sell in a day.</span> Relist at <b>${money(advice)}</b>
+              to have at most a day's sales ahead (cancelling loses the deposit).` : ""));
+      }).join("")
+    : `<div class="empty">${rows.length ? "None of your auctions in this group." : `No auctions of yours up.<br><br>Post something at the
+       auction house with play mode running and type /reload: it shows up here, and your phone gets an alert when it sells.`}</div>`);
+  m.querySelectorAll("#mineChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.mineFilter", b.dataset.k); renderMine(); });
+  m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+}
+
+// Everything of yours that sold (whole auctions, and part-sold stacks), with the profit where the purchase is known
+const SOLD_FILTERS = [["all", "All"], ["day", "Last 24 h"], ["week", "Last 7 days"]];
+function renderSold() {
+  const m = $("main");
+  const costs = state.data.costs || {};
+  const now = Date.now() / 1000;
+  const filter = store.get("pb.soldFilter") || "all";
+  const since = { all: 0, day: now - 86400, week: now - 7 * 86400 }[filter];
+  const sales = (state.data.mine || []).filter(r => r[9] > 0)
+    .map(([aid, id, kind, qty, left, st, price, expires, done, sold]) => {
+      const got = Math.round((price || 0) * sold * (1 - cutOf(kind)));
+      const cost = costs[id] != null ? costs[id] * sold : null;
+      return { id, kind, sold, qty, price, got, cost, profit: cost != null ? got - cost : null, when: done || null, whole: st === "sold" };
+    })
+    .filter(x => !x.when || x.when >= since)
+    .sort((a, b) => (b.when || now) - (a.when || now));
+  const total = sales.reduce((t, x) => ({ got: t.got + x.got, profit: t.profit + (x.profit || 0), known: t.known + (x.profit != null ? 1 : 0) }),
+                             { got: 0, profit: 0, known: 0 });
+  m.innerHTML = chipRow("soldChips", SOLD_FILTERS, filter)
+    + (sales.length ? `<div class="section">${sales.length} sale${sales.length === 1 ? "" : "s"} · received ${money(total.got)} after the cut`
+        + (total.known ? ` · profit <span class="${total.profit < 0 ? "bad" : "good"}">${signed(total.profit)}</span>` : "")
+        + (total.known < sales.length ? ` <span class="sub">(profit only where the purchase is recorded)</span>` : "") + `</div>`
+      + sales.map(x => card(x.id,
+          x.profit != null ? `<span class="${x.profit < 0 ? "bad" : "good"}">${signed(x.profit)}</span>` : money(x.got),
+          `${esc(x.kind)} · ${x.whole ? x.sold : `${x.sold} of ${x.qty}`} sold at ${money(x.price)} each · received ${money(x.got)} after the ${Math.round(cutOf(x.kind) * 100)}% cut`
+          + (x.cost != null ? `<br>Paid ${money(x.cost / x.sold)} each (${money(x.cost)})` : `<br><span class="sub">No purchase recorded: farmed, crafted or bought before tracking</span>`)
+          + (x.when ? ` · ${ago(x.when)}` : " · still selling"))).join("")
+    : `<div class="empty">${filter === "all" ? "Nothing of yours has sold yet." : "Nothing sold in this period."}<br><br>
+       Sales show up here about an hour after they happen, when Blizzard publishes the next snapshot.</div>`);
+  m.querySelectorAll("#soldChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.soldFilter", b.dataset.k); renderSold(); });
+  m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
 }
 
 function spark(points) {

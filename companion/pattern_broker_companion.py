@@ -2211,6 +2211,30 @@ def read_game_items(cfg) -> dict:
     return out
 
 
+def read_trade_costs(cfg) -> dict:
+    """What you paid for each item, on average per unit, from your trades in the addon's saved data:
+    {item: copper each}. Only the item and the price: for the profit of your sold auctions."""
+    units, paid = {}, {}
+    for path in saved_variables(cfg):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        at = text.find('["trades"] = {')
+        if at < 0:
+            continue
+        try:
+            trades, _ = lua_table(text, text.index("{", at))
+        except (ValueError, IndexError):
+            continue
+        for t in trades.values():
+            if isinstance(t, dict) and t.get("item") and t.get("qty") and t.get("cost"):
+                item = int(t["item"])
+                units[item] = units.get(item, 0) + int(t["qty"])
+                paid[item] = paid.get(item, 0) + int(t["cost"])
+    return {str(i): round(paid[i] / units[i]) for i in units if units[i]}
+
+
 def read_my_auctions(cfg) -> dict:
     """Your own auctions as the addon noted them at the auction house: {auction number: {item, qty, left,
     kind, posted, expires, price, state}}. The cloud checks them against the hourly data for sales."""
@@ -2260,10 +2284,12 @@ def upload_branch(repo: str, token: str, branch: str, name: str, payload: bytes,
         github(token, "POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
 
 
-def upload_live(repo: str, token: str, scans: dict, items: dict | None = None, mine: dict | None = None):
+def upload_live(repo: str, token: str, scans: dict, items: dict | None = None, mine: dict | None = None,
+                costs: dict | None = None):
     """Your latest scans on the 'live' branch as live.json, for the phone app, with the item details the
     game gave (the cloud adds the ones Blizzard's database lacks)."""
-    payload = json.dumps({"generated": int(time.time()), "houses": scans, "items": items or {}, "mine": mine or {}},
+    payload = json.dumps({"generated": int(time.time()), "houses": scans, "items": items or {}, "mine": mine or {},
+                          "costs": costs or {}},
                          separators=(",", ":")).encode()
     upload_branch(repo, token, "live", "live.json", payload, "Your latest auction house scan")
 
@@ -2274,7 +2300,8 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
     scans = {k: v for k, v in read_scans(cfg).items() if k in {kind for kind, _ in houses}}
     items = read_game_items(cfg)
     mine = read_my_auctions(cfg)
-    mine_key = json.dumps(mine, sort_keys=True)
+    costs = read_trade_costs(cfg)
+    mine_key = json.dumps([mine, costs], sort_keys=True)
     if (not scans and not items and not mine) or (all(sent.get(k) == v["t"] for k, v in scans.items())
                                                   and len(items) <= sent.get("_items", 0)
                                                   and mine_key == sent.get("_mine", "{}")):
@@ -2284,7 +2311,7 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
             print("Found a full scan, but [cloud] token isn't set in config.ini, so it isn't sent to the phone app.")
         return {**sent, "_warned": 1}
     try:
-        upload_live(repo, token, scans, items, mine)
+        upload_live(repo, token, scans, items, mine, costs)
     except urllib.error.HTTPError as err:
         hint = " Check [cloud] token in config.ini (it needs Contents: Read and write)." if err.code in (401, 403, 404) else ""
         print(f"{datetime.now():%H:%M}  Couldn't send your scan to the phone app (GitHub said {err.code}).{hint}")
