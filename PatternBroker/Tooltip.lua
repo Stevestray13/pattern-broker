@@ -65,6 +65,8 @@ function ns.TooltipLines(itemID)
       string.format("+%s on %d", ns.Money(d[6]), d[5]) }
     lines[#lines + 1] = { string.format("  %s to %s each", ns.Money(d[3]), ns.Money(d[4])),
       string.format("%s a day sell there at that price (%s)", perDay(d[11]), ns.Money(d[12] or 0)) }
+    local vol = ns.VolumeOf and ns.VolumeOf(tonumber(d[11]) or 0)
+    if vol then lines[#lines + 1] = { "  " .. vol.label, "ranks higher in the deals list" } end
   end
   local sales = ns.SalesStats(itemID, ns.ItemName(itemID))
   if sales then

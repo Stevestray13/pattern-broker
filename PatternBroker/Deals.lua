@@ -67,7 +67,8 @@ local HEADER_HELP = {
   profit = "If all of them sell at the Sell for price, after the auction house cut (5%; 15% at Blackwater).",
   conf   = "Confidence, 0-100: days of history, how often it sells, how steady its price is, how long sales were "
         .. "watched, and how sure the reason is.",
-  why    = "The main reason it is listed; +2 means two more reasons agree. Click a row for all the reasons.",
+  why    = "The main reason it is listed; +2 means two more reasons agree. Click a row for all the reasons. "
+        .. "Green: very high volume (1,000+ sell a day at the price). Gold: high volume (100+ a day).",
   wdPrice  = "Usual price on the weekdays around the latest weekend, at the same hours of the day.",
   wePrice  = "Usual price on the latest weekend (Saturday and Sunday, server time).",
   change   = "How much dearer (+) or cheaper (-) at the weekend than on the weekdays around it, "
@@ -93,6 +94,14 @@ local HEADER_HELP = {
   state     = "Holding: not listed yet. Listed: on the auction house. Sold: all gone.",
   reason    = "The deal it was bought for. \"Own pick\": it wasn't on the deals list.",
 }
+
+-- Volume, graded as the companion grades it: units a day sold at the deal's price where you sell.
+-- High volume items rank higher (boost) and their reason is coloured.
+function ns.VolumeOf(perDay)
+  if perDay >= 1000 then return { label = "Very high volume", boost = 1.5, color = { 0.3, 1, 0.3 } } end
+  if perDay >= 100 then return { label = "High volume", boost = 1.25, color = { 1, 0.82, 0 } } end
+  return nil
+end
 
 local panel, ahHost, window
 local rows = {}
@@ -204,9 +213,11 @@ local function loadDeals()
     deals[#deals + 1] = row
   end
   for _, d in ipairs(list) do
-    -- d = { itemID, name, lowest, sell for, units to buy, expected profit, confidence, why, {reasons} }
+    -- d = { itemID, name, lowest, sell for, units to buy, expected profit, confidence, why, {reasons},
+    --   flips only: house to sell at, units a day sold there at the price or more, their value a day }
     add(d[1], d[2], { low = d[3] or 0, usual = d[4] or 0, units = d[5] or 0, profit = d[6] or 0, conf = d[7] or 0,
-                      why = d[8] or "Dip", reasons = type(d[9]) == "table" and d[9] or {} })
+                      why = d[8] or "Dip", reasons = type(d[9]) == "table" and d[9] or {},
+                      volume = ns.VolumeOf(tonumber(d[11]) or 0) })
   end
   -- Crafts for this character's professions
   local mine = ns.MyProfessions and ns.MyProfessions() or {}
@@ -233,8 +244,9 @@ local function loadDeals()
                         why = why, reasons = reasons, craft = true })
     end
   end
-  -- one ranking for everything: expected profit times confidence
-  table.sort(deals, function(a, b) return a.profit * a.conf > b.profit * b.conf end)
+  -- one ranking for everything: expected profit times confidence, lifted for items that sell in bulk
+  local function score(d) return d.profit * d.conf * (d.volume and d.volume.boost or 1) end
+  table.sort(deals, function(a, b) return score(a) > score(b) end)
   for i, d in ipairs(deals) do d.rank = i end
   return missing
 end
@@ -442,6 +454,7 @@ local function update()
       row.cells.conf:SetText(tostring(d.conf))
       row.cells.conf:SetTextColor(confColor(d.conf))
       row.cells.why:SetText(d.why or "")
+      if d.volume then row.cells.why:SetTextColor(unpack(d.volume.color)) else row.cells.why:SetTextColor(1, 1, 1) end
     end
   end
 

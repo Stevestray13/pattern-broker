@@ -212,6 +212,15 @@ Blackwater / Horde" is suggested. A flip needs 10 hours of prices and recorded s
 showing that units sell there at the resale price or more. The other reasons below are switched off; set
 `FLIP_ONLY = False` to bring them back.
 
+**Volume rules** (settings at the top of the volume section in `companion/pattern_broker_companion.py`):
+- Deals under **20s** profit are left out.
+- **Cheap, slow items are left out**: fewer than 10 a day sold at the price where you sell, and reselling for
+  under 2g.
+- **Except gear bargains**: armour and weapons reselling for 5g or more, bought at 60% of that or less, always stay.
+- **High volume** (100+ a day sold at the price) and **Very high volume** (1,000+ a day) get a badge in the phone
+  app, a coloured reason in the addon (gold and green) and a line in the item tooltip.
+- Deals are ranked by profit × confidence, × 1.25 for high volume and × 1.5 for very high volume.
+
 The Deals list weighs everything below for every item and lists the best buying chances. The **Why** column gives
 the main reason ("+2" means two more agree); **click a row** for all the reasons, warnings and your own sales.
 
