@@ -388,6 +388,37 @@ FLOW_RECENT_HOURS = 6               # watched hours in the last day, and before 
 FLOW_BEFORE_HOURS = 12
 
 
+def priced_sales(hourly: list[tuple], watched: list[tuple]) -> list[tuple]:
+    """[(ts, units sold, their value)] for the watched hours. Hours from before sale prices were recorded
+    (the PC companion's older history) get an estimate: what sells first is the cheapest, so the units are
+    valued at the market price (the cheapest 15% of units) of the snapshot before. Value None = unknown."""
+    prev_market = {b[0]: a[2] for a, b in zip(hourly, hourly[1:])}
+    out = []
+    for h in watched:
+        if len(h) > 6 and h[6] is not None:
+            value = h[6]
+        elif not h[4]:
+            value = 0
+        else:
+            pm = prev_market.get(h[0])
+            value = h[4] * pm if pm else None
+        out.append((h[0], h[4], value))
+    return out
+
+
+def sale_prices(priced: list[tuple], last_ts: int) -> dict:
+    """Average sale price over the last 24 hours and 7 days, and the latest sale seen (price, snapshot time).
+    priced = [(ts, units sold, their value)] from priced_sales()."""
+    rows = [(ts, n, v) for ts, n, v in priced if n and v]
+    def avg(since):
+        got = [(n, v) for ts, n, v in rows if ts > since]
+        units = sum(n for n, _ in got)
+        return round(sum(v for _, v in got) / units) if units else None
+    latest = max(rows, default=None)
+    return {"sale24": avg(last_ts - DAY), "sale7d": avg(last_ts - 7 * DAY),
+            "last_sale": round(latest[2] / latest[1]) if latest else None, "last_sale_ts": latest[0] if latest else None}
+
+
 def item_stats(hourly: list[tuple], daily: list[tuple], now: int, covered: dict[int, float] | None = None) -> dict:
     """hourly = [(ts, low, market, units, sold)] oldest first; daily = [(day, low, market, units, sold, n)];
     covered = {ts: hours of sales watched} for the house's snapshots (see snapshots.covered)."""
@@ -457,8 +488,9 @@ def item_stats(hourly: list[tuple], daily: list[tuple], now: int, covered: dict[
     units14 = [h[3] for h in hourly if h[0] >= now - 14 * DAY]
     # What sold, and at what price: (average listed price of the units that sold that hour, units), and the
     # watched hours where the price was recorded (from 0.9 on), for the volume check on trips
-    sales_prices = [(round(h[6] / h[4]), h[4]) for h in watched_rows if len(h) > 6 and h[6] and h[4]]
-    value_hours = sum(watch[h[0]] for h in watched_rows if len(h) > 6 and h[6] is not None)
+    priced = priced_sales(hourly, watched_rows)
+    sales_prices = [(round(v / n), n) for _, n, v in priced if n and v]
+    value_hours = sum(watch[ts] for ts, _, v in priced if v is not None)
 
     # Price by hour of the day (server time), against each day's own middle price
     points = [(_day_info(h[0]), h[2]) for h in hourly if h[0] >= now - 14 * DAY]
@@ -481,6 +513,9 @@ def item_stats(hourly: list[tuple], daily: list[tuple], now: int, covered: dict[
         "new_per_day": round(new_all, 1) if new_all is not None and new_hours >= MIN_SALES_HOURS else None,
         "flow": flow, "hour_profile": hour_profile, "hour_now": _day_info(last[0])[2],
         "sales_prices": sales_prices, "value_hours": value_hours,
+        # what sales went for (the listed price of what sold, watched hours only): the average over the last
+        # 24 hours and the last 7 days, and the most recent hour with a sale, at its average price
+        **sale_prices(priced, last[0]),
         # the last hour: units that sold between the previous snapshot and this one, and what they were listed
         # at in total (None when that hour wasn't watched)
         "sold_hour": last[4] if last[0] in watch else None,
@@ -1733,7 +1768,8 @@ def write_lua(path: Path, houses: dict[str, dict], deals: dict[str, list], item_
         for item, s in h["items"].items():
             row = [s["low"], s["market"], s["units"], s["avg14"], s["avg3"], s["sold_per_day"],
                    s["sell_day"], s["buy_day"], s["hours"], s["days"], 1 if s["mixed"] else None,
-                   s.get("sold_hour"), s.get("sold_hour_value")]
+                   s.get("sold_hour"), s.get("sold_hour_value"),
+                   s.get("sale24"), s.get("sale7d"), s.get("last_sale"), s.get("last_sale_ts")]
             out.append(f"      [{item}] = {{{', '.join(lua_val(v) for v in row)}}},")
         out.append("    } },")
     out.append("  },")

@@ -51,10 +51,18 @@ def parse_houses(raw: str) -> list[tuple[str, int]]:
     return out
 
 
+def site_build() -> str:
+    """A short fingerprint of the app's page: changes whenever a new version of the app is published."""
+    import hashlib
+    return hashlib.sha1((ROOT / "site" / "index.html").read_bytes()).hexdigest()[:12]
+
+
 def copy_site():
     if OUT.exists():
         shutil.rmtree(OUT)
     shutil.copytree(ROOT / "site", OUT)
+    page = OUT / "index.html"                     # stamp the page, so open copies can tell they're outdated
+    page.write_text(page.read_text(encoding="utf-8").replace('"__BUILD__"', f'"{site_build()}"', 1), encoding="utf-8")
 
 
 def restore_db():
@@ -314,7 +322,7 @@ def my_auctions_for_app(db) -> list:
 
 # --------------------------------------------------------------------------- phone app data
 def write_app_data(db, houses: dict, deals: dict, item_names: dict, watchlist: list, region: str):
-    data = {"generated": int(time.time()), "region": region, "houses": {}, "deals": deals,
+    data = {"generated": int(time.time()), "build": site_build(), "region": region, "houses": {}, "deals": deals,
             "names": {}, "watchlist": watchlist}
     used = set()
     for kind, h in houses.items():

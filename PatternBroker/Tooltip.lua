@@ -61,6 +61,19 @@ function ns.TooltipLines(itemID)
   end
   local buyAt, d = flipFor(itemID)
   if d then
+    -- what it really sold for at each house (listed price of what sold, from the hourly data)
+    local function both(field, fmt)
+      local parts = {}
+      for _, k in ipairs({ kind, "Blackwater" }) do
+        local o = ns.Official(itemID, k)
+        parts[#parts + 1] = k .. " " .. ((o and o[field]) and fmt(o) or "-")
+      end
+      return table.concat(parts, "  ·  ")
+    end
+    lines[#lines + 1] = { "Avg sale price, 24 h", both("sale24", function(o) return ns.Money(o.sale24) end) }
+    lines[#lines + 1] = { "Avg sale price, 7 days", both("sale7d", function(o) return ns.Money(o.sale7d) end) }
+    lines[#lines + 1] = { "Last sale seen", both("lastSale", function(o)
+      return ns.Money(o.lastSale) .. " (" .. ns.Ago(o.lastSaleAt) .. ")" end) }
     lines[#lines + 1] = { string.format("Flip: buy at %s, sell at %s", buyAt, d[10]),
       string.format("+%s on %d", ns.Money(d[6]), d[5]) }
     lines[#lines + 1] = { string.format("  %s to %s each", ns.Money(d[3]), ns.Money(d[4])),

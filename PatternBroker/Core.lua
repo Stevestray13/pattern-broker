@@ -247,6 +247,7 @@ function ns.Official(itemID, kind)
     low = row[1], market = row[2], units = row[3], avg14 = row[4], avg3 = row[5],
     soldPerDay = row[6], sellDay = row[7], buyDay = row[8], hours = row[9],
     days = row[10], mixed = row[11] == 1, soldHour = row[12], soldHourValue = row[13],
+    sale24 = row[14], sale7d = row[15], lastSale = row[16], lastSaleAt = row[17],
     snapshot = house.snapshot,
   }
 end
