@@ -93,7 +93,7 @@ local function trades()
     return
   end
   local done = all.doneProfit or 0
-  ns.Print(string.format("Total profit so far: %s%s. Spent %s, received %s after the cut%s; %d units unsold (cost %s).",
+  ns.Print(string.format("Total profit so far: %s%s. Spent %s, received back %s after the cut%s; %d units unsold (cost %s).",
     all.profit < 0 and "-" or "+", ns.Money(math.abs(all.profit)), ns.Money(all.spent), ns.Money(all.received),
     all.lost > 0 and (", deposits lost " .. ns.Money(all.lost)) or "", all.held, ns.Money(all.heldCost)))
   ns.Print(string.format("Your trades: %d taken, %d finished, %d made money, %s%s so far.%s",
