@@ -194,6 +194,36 @@ local function loadTrades()
   return false
 end
 
+-- The deals are from the last hourly data the companion wrote, which can be an hour old or more. Where your
+-- own scan or search of an item is newer, the deal is checked against it: the price to buy here, and for a
+-- flip the price at the house to sell at. A deal that no longer makes money is marked "Gone" and sinks.
+local function cutAt(k) return k == "Blackwater" and 0.15 or 0.05 end
+local GONE_UNDER = 2000                -- copper: 20s, the least profit a flip is listed for
+local function recheck(row, id, sellAt, snap)
+  local here = ns.LocalStats(id, ns.HouseKey(kind))
+  local there = sellAt and ns.LocalStats(id, ns.HouseKey(sellAt))
+  local changed = false
+  if here and (here.lastTime or 0) > snap and here.lastLow and here.lastLow ~= row.low then
+    row.low, changed = here.lastLow, true
+  end
+  if there and (there.lastTime or 0) > snap and there.lastLow and there.lastLow - 1 < row.usual then
+    row.usual, changed = math.max(1, there.lastLow - 1), true        -- someone now sells it cheaper there
+  end
+  if not changed then return end
+  local each = row.usual * (1 - cutAt(sellAt or kind)) - row.low
+  row.profit = math.max(0, math.floor(each * row.units + 0.5))
+  if row.profit < GONE_UNDER then              -- the same bar as the deals list itself: under 20s isn't worth it
+    row.gone = true
+    row.why = "Gone (now " .. ns.Money(row.low) .. ")"
+    table.insert(row.reasons, 1, "Your scan is newer than these deals: it costs " .. ns.Money(row.low)
+      .. " here now, so after the cut there is " .. (row.profit > 0 and ("only " .. ns.Money(row.profit)) or "nothing")
+      .. " left to make. Start play mode and /reload for new deals.")
+  else
+    table.insert(row.reasons, 1, "Checked against your newer scan: buy at " .. ns.Money(row.low) .. ", sell for "
+      .. ns.Money(row.usual) .. ", profit recalculated.")
+  end
+end
+
 -- Fills `deals` from the companion's file. Returns true if some item names aren't cached yet.
 local function loadDeals()
   if view == "weekend" then return loadWeekend() end
@@ -212,12 +242,15 @@ local function loadDeals()
     row.id, row.name, row.named, row.quality, row.icon = id, name or ("item " .. id), name ~= nil, quality, icon
     deals[#deals + 1] = row
   end
+  local snap = data and data.houses and data.houses[kind] and data.houses[kind].snapshot or 0
   for _, d in ipairs(list) do
     -- d = { itemID, name, lowest, sell for, units to buy, expected profit, confidence, why, {reasons},
     --   flips only: house to sell at, units a day sold there at the price or more, their value a day }
-    add(d[1], d[2], { low = d[3] or 0, usual = d[4] or 0, units = d[5] or 0, profit = d[6] or 0, conf = d[7] or 0,
-                      why = d[8] or "Dip", reasons = type(d[9]) == "table" and d[9] or {},
-                      volume = ns.VolumeOf(tonumber(d[11]) or 0) })
+    local row = { low = d[3] or 0, usual = d[4] or 0, units = d[5] or 0, profit = d[6] or 0, conf = d[7] or 0,
+                  why = d[8] or "Dip", reasons = {}, volume = ns.VolumeOf(tonumber(d[11]) or 0) }
+    for _, r in ipairs(type(d[9]) == "table" and d[9] or {}) do row.reasons[#row.reasons + 1] = r end   -- a copy
+    recheck(row, d[1], d[10], snap)
+    add(d[1], d[2], row)
   end
   -- Crafts for this character's professions
   local mine = ns.MyProfessions and ns.MyProfessions() or {}
@@ -245,7 +278,7 @@ local function loadDeals()
     end
   end
   -- one ranking for everything: expected profit times confidence, lifted for items that sell in bulk
-  local function score(d) return d.profit * d.conf * (d.volume and d.volume.boost or 1) end
+  local function score(d) return d.gone and -1 or d.profit * d.conf * (d.volume and d.volume.boost or 1) end
   table.sort(deals, function(a, b) return score(a) > score(b) end)
   for i, d in ipairs(deals) do d.rank = i end
   return missing
@@ -462,13 +495,18 @@ local function update()
       row.cells.conf:SetText(tostring(d.conf))
       row.cells.conf:SetTextColor(confColor(d.conf))
       row.cells.why:SetText(d.why or "")
-      if d.volume then row.cells.why:SetTextColor(unpack(d.volume.color)) else row.cells.why:SetTextColor(1, 1, 1) end
+      if d.gone then row.cells.why:SetTextColor(0.6, 0.6, 0.6)
+      elseif d.volume then row.cells.why:SetTextColor(unpack(d.volume.color)) else row.cells.why:SetTextColor(1, 1, 1) end
+      row.cells.profit:SetTextColor(d.gone and 0.6 or 1, d.gone and 0.6 or 1, d.gone and 0.6 or 1)
     end
   end
 
   local data = official()
   local house = data and data.houses and data.houses[kind]
   local age = house and ns.Ago(house.snapshot)
+  -- deals more than 2 hours old: say so, in red (play mode writes new ones; /reload loads them)
+  local stale = house and house.snapshot and ns.now() - house.snapshot > 2 * 3600 and view == "deals"
+  panel.status:SetTextColor(stale and 1 or 1, stale and 0.35 or 0.82, stale and 0.3 or 0)
   if view == "trades" then
     panel.status:SetText(tradesStatus())
     panel.totals:SetText(tradesTotals())
@@ -496,7 +534,8 @@ local function update()
   else
     local crafts = 0
     for _, d in ipairs(deals) do if d.craft then crafts = crafts + 1 end end
-    panel.status:SetText(string.format("%s - %d chance%s%s - prices from %s", kind, n, n == 1 and "" or "s",
+    panel.status:SetText(stale and string.format("%s - deals are %s old: start play mode, then /reload", kind,
+        (age:gsub(" ago$", ""))) or string.format("%s - %d chance%s%s - prices from %s", kind, n, n == 1 and "" or "s",
       crafts > 0 and string.format(" (%d craft%s)", crafts, crafts == 1 and "" or "s") or "", age))
     panel.empty:SetText("")
   end
