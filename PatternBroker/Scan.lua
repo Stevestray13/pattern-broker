@@ -81,6 +81,7 @@ end
 -- ns.db.itemInfo[itemID] = { type id, subtype id, slot, rarity, item level, required level,
 --                            name, type name, subtype name, merchant price }
 ---------------------------------------------------------------------------
+local BOOK_LEVELS = 8           -- cheapest prices kept per item from a full scan, for flips from your scan
 local SLOT_FIX = { ["2HWEAPON"] = "TWOHWEAPON", [""] = "NON_EQUIP" }   -- the web database's names
 local pendingInfo, pendingCount, infoTimer, infoTries = {}, 0, nil, 0
 
@@ -159,6 +160,27 @@ local function processReplicate()
   end
   ns.db.lastScans = ns.db.lastScans or {}
   ns.db.lastScans[kind] = latest
+  -- the cheapest listings of each item, for working out flips from this scan straight away (Deals.lua):
+  -- books[item] = { price, units, price, units, ... } for up to BOOK_LEVELS prices, cheapest first
+  local books = {}
+  for itemID, list in pairs(byItem) do
+    table.sort(list, function(a, b) return a.price < b.price end)
+    local flat, levels, last = {}, 0, nil
+    for _, e in ipairs(list) do
+      if e.price == last then
+        flat[#flat] = flat[#flat] + e.qty
+      elseif levels < BOOK_LEVELS then
+        flat[#flat + 1], flat[#flat + 2] = e.price, e.qty
+        levels, last = levels + 1, e.price
+      else
+        break
+      end
+    end
+    books[itemID] = flat
+  end
+  ns.db.scanBooks = ns.db.scanBooks or {}
+  ns.db.scanBooks[kind] = { t = latest.t, items = books }
+  if ns.RefreshDeals then ns.RefreshDeals() end
   ns.db.lastFullScan = ns.now()
   ns.Print(string.format("Full scan saved: %d listings, %d different items. Type /reload to send it to the phone app.",
     n, items))
@@ -178,6 +200,7 @@ end
 frame:SetScript("OnEvent", function(_, event, arg1)
   if event == "AUCTION_HOUSE_SHOW" then
     atAH = true
+    if ns.OfferReload and C_Timer then C_Timer.After(1.5, function() ns.OfferReload() end) end
   elseif event == "AUCTION_HOUSE_CLOSED" then
     atAH = false
   elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
