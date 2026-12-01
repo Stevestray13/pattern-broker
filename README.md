@@ -155,6 +155,16 @@ that house and compares them with how many sell there a day. When more are ahead
 the Mine tab says **Relist**, with a price that leaves at most a day's sales ahead of you, and your phone gets one
 alert for it (cancelling loses the deposit, so check it's worth it).
 
+### Always the newest prices in game
+WoW only reads addon data at login or `/reload`, so the addon can't pull new prices by itself. To keep them as
+fresh as Blizzard publishes them (hourly):
+- **Play mode starts with Windows:** double-click `pc\play_mode_autostart.bat` once. Play mode then runs minimised
+  and keeps the newest prices on disk (`pc\play_mode_autostart.bat remove` undoes it).
+- **The addon says when newer prices are ready:** once the loaded prices are over an hour old, opening the auction
+  house asks "Load latest prices?" (once an hour), and the Deals window shows a **Load latest prices** button.
+  At login, prices over 2 hours old get a chat note.
+- **Your own `/pb scan` is the freshest:** it updates tooltips and that house's deals straight away.
+
 ### Updating later
 Double-click `pc\install_update.bat`. It downloads the newest version from GitHub, installs the addon and
 updates the companion, keeping your settings, prices and history. Close WoW first, or `/reload` afterwards.

@@ -315,6 +315,31 @@ function ns.Money(copper)
   return string.format("%dc", c)
 end
 
+-- How old the newest prices the addon loaded are (seconds), or nil with none. The game only reads new prices
+-- on /reload or login; play mode keeps the file on disk current, Blizzard publishes hourly.
+function ns.PricesAge()
+  local data = PatternBroker_Official
+  if type(data) ~= "table" or type(data.houses) ~= "table" then return nil end
+  local newest
+  for _, h in pairs(data.houses) do
+    if h.snapshot and (not newest or h.snapshot > newest) then newest = h.snapshot end
+  end
+  return newest and (now() - newest) or nil
+end
+
+ns.STALE_AFTER = 65 * 60            -- Blizzard's next hourly snapshot is out by then
+
+-- Ask once an hour at most (and never in combat) whether to load the newer prices play mode has written
+local offered = 0
+function ns.OfferReload(force)
+  local age = ns.PricesAge()
+  if not age or age < ns.STALE_AFTER then return end
+  if InCombatLockdown and InCombatLockdown() then return end
+  if not force and now() - offered < 3600 then return end
+  offered = now()
+  if StaticPopup_Show then StaticPopup_Show("PATTERNBROKER_RELOAD", (ns.Ago(now() - age):gsub(" ago$", ""))) end
+end
+
 function ns.Ago(t)
   if not t then return "never" end
   local d = now() - t
@@ -343,4 +368,16 @@ boot:SetScript("OnEvent", function(self, event, name)
   ns.Prune()
   for i = 1, #ns.readyHooks do ns.readyHooks[i]() end
   self:UnregisterEvent("ADDON_LOADED")
+end)
+
+-- At login: prices over 2 hours old mean play mode wasn't running (it keeps them current)
+ns.OnReady(function()
+  local age = ns.PricesAge()
+  if age and age > 2 * 3600 and C_Timer then
+    C_Timer.After(6, function()
+      ns.Print(string.format("prices are %s old. Is play mode running? It keeps them current on disk; then "
+        .. "/reload (or the Load latest prices button) loads them. A /pb scan updates the house you're at straight away.",
+        (ns.Ago(now() - age):gsub(" ago$", ""))))
+    end)
+  end
 end)

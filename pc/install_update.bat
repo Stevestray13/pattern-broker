@@ -44,6 +44,9 @@ if errorlevel 8 (
 )
 if not exist "%ADDONS%\PatternBroker\PatternBroker_Data.lua" copy "%SRC%\PatternBroker\PatternBroker_Data.lua" "%ADDONS%\PatternBroker\" >nul
 
+echo Updating the PC helpers...
+robocopy "%SRC%\pc" "%~dp0." /E /XF update_prices.bat install_update.bat /NFL /NDL /NJH /NJS /NP >nul
+
 echo Updating the companion...
 robocopy "%SRC%\companion" "%COMPANION%" /E /XF config.ini *.sqlite *.etag /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 (

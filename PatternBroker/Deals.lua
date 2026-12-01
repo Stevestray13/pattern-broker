@@ -627,6 +627,8 @@ local function update()
   panel.empty:SetShown(n == 0)
   local hasAuctionator = auctionatorAPI() ~= nil
   panel.totals:SetShown(view == "trades")
+  local age = ns.PricesAge()
+  if panel.reload then panel.reload:SetShown(view == "deals" and age ~= nil and age > ns.STALE_AFTER) end
   if panel.hint then panel.hint:SetShown(view ~= "trades") end   -- the totals line needs the whole width
   panel.searchAll:SetShown(view == "deals" and n > 0 and hasAuctionator and atAH)
   panel.saveList:SetShown(view == "deals" and n > 0 and hasAuctionator)
@@ -933,6 +935,21 @@ local function createPanel()
   panel.status = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
   panel.status:SetPoint("LEFT", prevView, "RIGHT", 10, 0)
 
+  -- shown when the loaded prices are over an hour old: play mode has newer ones on disk, a reload loads them
+  panel.reload = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  panel.reload:SetSize(170, 22)
+  panel.reload:SetPoint("BOTTOM", panel, "BOTTOM", 0, 8)
+  panel.reload:SetText("Load latest prices")
+  panel.reload:SetScript("OnClick", function() ReloadUI() end)
+  panel.reload:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Load latest prices")
+    GameTooltip:AddLine("Reloads the interface to read the newest prices play mode saved. Blizzard publishes new ones every hour.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  panel.reload:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  panel.reload:Hide()
+
   panel.kindButtons = {}                 -- placed in refresh(), so there is no gap for a missing house
   for _, k in ipairs(KINDS) do
     local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
@@ -1019,6 +1036,12 @@ if StaticPopupDialogs then
       ns.TakeDealManually(parent.data.deal, self:GetText(), parent.data.kind)
       parent:Hide()
     end,
+    timeout = 0, whileDead = true, hideOnEscape = true,
+  }
+  StaticPopupDialogs.PATTERNBROKER_RELOAD = {
+    text = "Pattern Broker: your prices are %s old.\nNewer ones are ready if play mode is running. Load them now? (reloads the interface)",
+    button1 = "Load latest prices", button2 = "Later",
+    OnAccept = function() ReloadUI() end,
     timeout = 0, whileDead = true, hideOnEscape = true,
   }
   StaticPopupDialogs.PATTERNBROKER_FORGET_TRADE = {

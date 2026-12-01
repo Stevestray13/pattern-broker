@@ -200,6 +200,7 @@ end
 frame:SetScript("OnEvent", function(_, event, arg1)
   if event == "AUCTION_HOUSE_SHOW" then
     atAH = true
+    if ns.OfferReload and C_Timer then C_Timer.After(1.5, function() ns.OfferReload() end) end
   elseif event == "AUCTION_HOUSE_CLOSED" then
     atAH = false
   elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
