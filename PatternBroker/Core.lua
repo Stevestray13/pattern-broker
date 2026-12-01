@@ -327,17 +327,33 @@ function ns.PricesAge()
   return newest and (now() - newest) or nil
 end
 
-ns.STALE_AFTER = 65 * 60            -- Blizzard's next hourly snapshot is out by then
+-- Blizzard publishes at about :21, the cloud takes it at :30 and play mode fetches it a few minutes later, so
+-- the newest prices are normally up to about 80 minutes old just before the next ones arrive. Past this,
+-- newer ones should be on disk (if play mode is running).
+ns.STALE_AFTER = 90 * 60
 
--- Ask once an hour at most (and never in combat) whether to load the newer prices play mode has written
-local offered = 0
-function ns.OfferReload(force)
+-- Newest snapshot time in the loaded prices (or nil)
+local function loadedSnapshot()
   local age = ns.PricesAge()
-  if not age or age < ns.STALE_AFTER then return end
+  return age and (now() - age) or nil
+end
+
+-- Offer to load newer prices: only when they're over STALE_AFTER old, never in combat, and never twice for the
+-- same loaded prices (remembered across reloads): if a reload brought nothing newer, say so once instead.
+function ns.OfferReload()
+  local age, snap = ns.PricesAge(), loadedSnapshot()
+  if not age or age < ns.STALE_AFTER or not ns.db then return end
   if InCombatLockdown and InCombatLockdown() then return end
-  if not force and now() - offered < 3600 then return end
-  offered = now()
-  if StaticPopup_Show then StaticPopup_Show("PATTERNBROKER_RELOAD", (ns.Ago(now() - age):gsub(" ago$", ""))) end
+  if ns.db.reloadOfferedFor == snap then
+    if not ns.saidNoNewer then
+      ns.saidNoNewer = true
+      ns.Print(string.format("no newer prices on disk yet (these are %s old). Check play mode is running and "
+        .. "connected; the next hourly update follows soon.", (ns.Ago(snap):gsub(" ago$", ""))))
+    end
+    return
+  end
+  ns.db.reloadOfferedFor = snap
+  if StaticPopup_Show then StaticPopup_Show("PATTERNBROKER_RELOAD", (ns.Ago(snap):gsub(" ago$", ""))) end
 end
 
 function ns.Ago(t)
@@ -370,10 +386,10 @@ boot:SetScript("OnEvent", function(self, event, name)
   self:UnregisterEvent("ADDON_LOADED")
 end)
 
--- At login: prices over 2 hours old mean play mode wasn't running (it keeps them current)
+-- At login: prices over 3 hours old mean play mode wasn't running (it keeps them current)
 ns.OnReady(function()
   local age = ns.PricesAge()
-  if age and age > 2 * 3600 and C_Timer then
+  if age and age > 3 * 3600 and C_Timer then
     C_Timer.After(6, function()
       ns.Print(string.format("prices are %s old. Is play mode running? It keeps them current on disk; then "
         .. "/reload (or the Load latest prices button) loads them. A /pb scan updates the house you're at straight away.",
