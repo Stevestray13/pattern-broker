@@ -228,9 +228,10 @@ end
 -- Flips worked out from your own full scan of this auction house, straight away: every price level of the
 -- cheapest listings here comes from the scan; the other house's side (what it sells for there, how many sell a
 -- day at that price) from the hourly data, or your own scan there if that is newer. The same rules as the
--- cloud's deals: at least 20s profit, at most a day of sales there and half of what is listed there, and cheap
+-- cloud's deals: at least 20s profit, at most a day of sales there and half of what is listed there (and all
+-- sold within 2 days, counting what's listed there already at that price), and cheap
 -- slow items left out unless it's armour or a weapon bought well under its price.
-local MIN_PROFIT, CHEAP, SLOW, GEAR_VALUE, GEAR_SHARE = 2000, 20000, 10, 50000, 0.6
+local MIN_PROFIT, CHEAP, SLOW, GEAR_VALUE, GEAR_SHARE, MAX_DAYS = 2000, 20000, 10, 50000, 0.6, 2
 local function scanFlips(here, books, official)
   local other = here == "Blackwater" and (UnitFactionGroup("player") or "Horde") or "Blackwater"
   local cut = cutAt(other)
@@ -255,7 +256,22 @@ local function scanFlips(here, books, official)
       end
       if perDay >= 1 then
         local net = resale * (1 - cut)
-        local limit = math.max(1, math.floor(math.min(perDay, (o.units or 0) / 2)))
+        -- listings already there at or under that price sell first, so yours must clear within MAX_DAYS
+        -- counting them: from your scan there when it's newer, else the hourly flip's own (already sized) units,
+        -- else everything listed there (the price is no higher than its lowest, so those all go first)
+        local ahead
+        local theirs = ns.db.scanBooks and ns.db.scanBooks[other]
+        local tb = theirs and (theirs.t or 0) > (o.snapshot or 0) and theirs.items and theirs.items[id]
+        if tb then
+          ahead = 0
+          for i = 1, #tb, 2 do if tb[i] <= resale * 1.01 then ahead = ahead + tb[i + 1] end end
+        end
+        local limit = math.floor(math.min(perDay, (o.units or 0) / 2,
+          ahead and (perDay * MAX_DAYS - ahead) or math.huge))
+        if not ahead then
+          if d and d[10] == other then limit = math.min(limit, tonumber(d[5]) or 0)
+          else limit = math.min(limit, math.floor(perDay * MAX_DAYS - (o.units or 0))) end
+        end
         local units, profit, first, top = 0, 0, nil, nil
         for i = 1, #flat, 2 do
           local price, qty = flat[i], flat[i + 1]

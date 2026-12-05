@@ -32,6 +32,7 @@ import json
 import lzma
 import math
 import os
+import re
 import sqlite3
 import statistics
 import sys
@@ -1039,8 +1040,13 @@ def candidates(item: int, s: dict, rows: list[tuple[int, int]], cut: float, kind
         vol = trip_volume(o, resale, (obook[0] if obook else {}).get(item, []))
         if vol["per_day"] < 1 or (FLIP_ONLY and not vol["known"]):
             continue                                     # it doesn't sell there at that price (or not shown yet)
-        # at most 1 day of its sales there at your price, and half of what is listed there: others sell too
-        lots = take(rows, resale * (1 - ocut) * 0.85, max(1, int(min(vol["per_day"], o["units"] / 2))))
+        # at most 1 day of its sales there at your price, and half of what is listed there: others sell too.
+        # Listings already there at or under that price sell first, so yours must clear within
+        # MAX_DAYS_TO_SELL counting them: when they alone fill that, there's no room for yours.
+        room = int(min(vol["per_day"], o["units"] / 2, vol["per_day"] * MAX_DAYS_TO_SELL - vol["ahead"]))
+        if room < 1:
+            continue
+        lots = take(rows, resale * (1 - ocut) * 0.85, room)
         profit = lots_profit(lots, resale, ocut)
         if lots and profit >= MIN_DEAL_PROFIT:
             units = sum(q for _, q in lots)
@@ -1060,7 +1066,8 @@ def candidates(item: int, s: dict, rows: list[tuple[int, int]], cut: float, kind
                 reasons.append(f"Warning: sales at {other} have slowed in the last day.")
             out.append({"label": f"Sell at {other}", "low": lots[0][0], "resale": round(resale), "units": units,
                         "profit": profit, "conf": round(confidence(o) * factor), "reasons": reasons, "skip": "",
-                        "quick": quick, "flip": [other, round(vol["per_day"], 1), vol["value"]]})
+                        "quick": quick, "flip": [other, round(vol["per_day"], 1), vol["value"]],
+                        "warned": not vol["steady"]})
 
     fl = s.get("floor")
     if fl and fl["flip"]:                                            # buy what's under the floor, relist at it
@@ -1259,6 +1266,10 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
             for x in c:                                  # what earlier suggestions like it turned into
                 x["raw"] = x["conf"]
                 x["conf"], x["learn"] = apply_record(record, x["label"], kind, item, x["conf"])
+                if x.get("warned") and x["conf"] > x["raw"]:
+                    x["conf"] = x["raw"]                 # a good track record doesn't outweigh this item's warning
+                    if x["learn"]:
+                        x["learn"] += f" Kept at {x['raw']} for this one, because sales there have slowed."
             row = choose(item, c, s, levels, lvl)
             if row:
                 rows.append(row)
@@ -2379,49 +2390,85 @@ def cmd_seed(cfg, db):
     print("Sent. The cloud merges it on its next run (within half an hour), then removes the copy.")
 
 
-def cmd_play(cfg):
-    """While you play: take the cloud's prices, add your own trades from the addon, write the addon's file.
+def lua_generated(text: str) -> int:
+    """The 'generated = ...' time in an addon data file, 0 when it has none."""
+    m = re.search(r"^\s*generated\s*=\s*(\d+)", text[:2000], re.M)
+    return int(m.group(1)) if m else 0
 
-    Needs no Blizzard key and downloads nothing from Blizzard: the cloud updater does that. Your trades and
-    sales are tracked by the addon itself; this weighs them into the track record and the deals' confidence,
-    which the cloud can't do because it can't see your PC. Checks every 5 minutes for new cloud prices, and
-    every 15 seconds for new trades and full scans saved by the game (when you /reload or log out). With [cloud] token set,
-    your latest full scan (yours or Auctionator's) is sent to the phone app."""
+
+def download_addon_data(repo: str, target: Path) -> bool:
+    """Fetch the cloud's finished addon file (about 1.5 MB) from the phone app's site into target.
+    Only downloads when it changed, and never replaces a newer file with an older one. True when replaced."""
+    owner, _, name = repo.partition("/")
+    url = f"https://{owner.lower()}.github.io/{name}/PatternBroker_Data.lua"
+    tag_file = target.with_name("PatternBroker_Data.etag")
+    headers = {"User-Agent": "pattern-broker-companion"}
+    if target.exists() and tag_file.exists():
+        etag = tag_file.read_text(encoding="utf-8").strip()
+        if etag:
+            headers["If-None-Match"] = etag
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as resp:
+            body = resp.read()
+            etag = resp.headers.get("ETag") or ""
+    except urllib.error.HTTPError as err:
+        if err.code == 304:
+            return False
+        if err.code == 404:
+            raise OSError("no prices on the phone app's site yet: check that the 'Update prices' workflow "
+                          "has run successfully on GitHub") from None
+        raise
+    text = body.decode("utf-8", errors="replace")
+    got = lua_generated(text)
+    if "PatternBroker_Official = {" not in text[:2000] or not got:
+        raise ValueError("the downloaded prices file doesn't look right; keeping the one you have")
+    try:
+        have = lua_generated(target.read_text(encoding="utf-8", errors="replace")) if target.exists() else 0
+    except OSError:
+        have = 0
+    tag_file.write_text(etag, encoding="utf-8")
+    if got <= have:
+        return False
+    tmp = target.with_suffix(".tmp")
+    tmp.write_bytes(body)
+    os.replace(tmp, target)                          # never leave a half-written file for the game
+    return True
+
+
+def cmd_play(cfg):
+    """While you play: keep the addon's prices current from the cloud, and send your scans to the phone app.
+
+    Downloads only the cloud's finished addon file (about 1.5 MB, and only when it changed), not the full
+    price history: the cloud already works out the deals and the track record. Your trades and sales are
+    tracked by the addon itself. Checks every 5 minutes for new prices, and every 15 seconds for full scans
+    saved by the game (when you /reload or log out). With [cloud] token set, your latest full scan (yours or
+    Auctionator's) is sent to the phone app."""
     repo = cloud_repo(cfg)
     addon = Path(cfg.get("paths", "addon_folder"))
     if not addon.is_dir():
         sys.exit(f"Addon folder not found: {addon}\nCheck [paths] addon_folder in config.ini.")
-    copy = HERE / "cloud_history.sqlite"             # separate from your own PC history, which stays as it was
+    data_file = addon / "PatternBroker_Data.lua"
     houses = None
     seen_saves = None
     sent = {}
-    print(f"Play mode: prices from github.com/{repo}, trades and scans from your addon. Press Ctrl+C to stop.")
+    print(f"Play mode: prices from github.com/{repo}, scans from your addon. Press Ctrl+C to stop.")
     next_cloud = 0.0
     while True:
         try:
             saves = tuple((str(p), p.stat().st_mtime) for p in saved_variables(cfg))
-            changed = False
+            if saves != seen_saves:
+                houses = houses or cloud_houses(cfg, repo)
+                sent = send_scans(cfg, repo, houses, sent)
+                seen_saves = saves
             if time.time() >= next_cloud:
                 next_cloud = time.time() + 300
-                changed = download_cloud_history(repo, copy)
-            if changed or saves != seen_saves or not (addon / "PatternBroker_Data.lua").exists():
-                houses = houses or cloud_houses(cfg, repo)
-                if saves != seen_saves:
-                    sent = send_scans(cfg, repo, houses, sent)     # first, so the phone has it quickly
-                db = open_db(copy)
-                try:
-                    n = read_trades(db, cfg)
-                    result, deals = learn(db, houses)
-                    write_lua(addon / "PatternBroker_Data.lua", result, deals, names(db))
-                    db.commit()
-                finally:
-                    db.close()
-                seen_saves = saves
-                snap = max((h.get("snapshot") or 0 for h in result.values()), default=0)
-                when = datetime.fromtimestamp(snap).strftime("%H:%M") if snap else "?"
-                print(f"{datetime.now():%H:%M}  Addon updated: cloud prices from {when}, {n} of your trades, "
-                      f"{sum(len(d) for d in deals.values())} deals. Type /reload in game to see it.")
-        except (OSError, http.client.HTTPException, ValueError, sqlite3.Error) as err:   # URLError is an OSError
+                if download_addon_data(repo, data_file):
+                    text = data_file.read_text(encoding="utf-8", errors="replace")
+                    snaps = [int(x) for x in re.findall(r"snapshot = (\d+)", text[:200000])]
+                    when = datetime.fromtimestamp(max(snaps)).strftime("%H:%M") if snaps else "?"
+                    print(f"{datetime.now():%H:%M}  Addon updated: cloud prices from {when}. "
+                          f"Type /reload in game to see it.")
+        except (OSError, http.client.HTTPException, ValueError) as err:   # URLError is an OSError
             print(f"{datetime.now():%H:%M}  Problem, will retry shortly: {err}")
             next_cloud = min(next_cloud, time.time() + 300)
         time.sleep(15)
