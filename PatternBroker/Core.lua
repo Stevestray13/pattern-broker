@@ -5,8 +5,10 @@ PatternBroker = ns
 
 ns.VERSION = "0.9.0"
 ns.DAY = 86400
-ns.RAW_DAYS = 14          -- keep every point this long, then fold into daily summaries
-ns.SUMMARY_DAYS = 120     -- keep daily summaries this long
+-- Your own price points only feed "your scan" lines and the re-check of deals (the newest point, and a 14-day
+-- average); the long history lives in the cloud. The saved file is rewritten on every /reload, so keep it small.
+ns.RAW_DAYS = 3           -- keep every point this long, then fold into daily summaries
+ns.SUMMARY_DAYS = 14      -- keep daily summaries this long
 ns.MERGE_WINDOW = 600     -- points from the same source within 10 minutes replace each other
 ns.MARKET_SHARE = 0.15    -- market price = mean of the cheapest 15% of units
 
@@ -136,7 +138,16 @@ function ns.Record(itemID, low, market, units, src, houseKey)
   local t = now()
   local last = rec.p[#rec.p]
   local point = { t, low, market or low, units or 0, src }
-  if last and last[5] == src and (t - last[1]) < ns.MERGE_WINDOW then
+  if src == ns.SRC_FULLSCAN then
+    -- one full-scan point per item per day: a later scan the same day replaces the earlier one
+    local day = t - (t % ns.DAY)
+    for i = #rec.p, 1, -1 do
+      local pt = rec.p[i]
+      if pt[1] < day then break end
+      if pt[5] == src then table.remove(rec.p, i); break end
+    end
+    rec.p[#rec.p + 1] = point
+  elseif last and last[5] == src and (t - last[1]) < ns.MERGE_WINDOW then
     rec.p[#rec.p] = point
   else
     rec.p[#rec.p + 1] = point

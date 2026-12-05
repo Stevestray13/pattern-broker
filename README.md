@@ -115,8 +115,9 @@ deals' confidence (the cloud can't see your PC), run the companion in **play mod
    under **Repository access** choose **Only select repositories** → `pattern-broker`, under **Permissions →
    Repository permissions** set **Contents** to **Read and write**, and click **Generate token**. Copy it into
    `config.ini` as `token = ...` under `[cloud]`. Keep it secret and never upload `config.ini`.
-3. Double-click `companion\play_companion.bat` when you start playing. Every 5 minutes it takes the cloud's
-   newest prices, adds your trades and writes the addon's file. Type `/reload` to see it. Use it instead of
+3. Double-click `companion\play_companion.bat` when you start playing. Every 5 minutes it checks for the cloud's
+   newest prices and, when they've changed, copies the cloud's finished addon file (about 1.5 MB) into the
+   addon. Type `/reload` to see it. Use it instead of
    `update_prices.bat`.
 4. Do a full scan at the auction house (Auctionator's **Full Scan**, or `/pb scan`), then `/reload`. Within
    15 seconds play mode sends it to the phone app, which shows "Your scan … ago" at the top and uses your
@@ -127,7 +128,12 @@ The game only writes addon data to disk on `/reload` or log out, so a scan reach
 Your scan updates prices and units listed only; sales per day and the history stay built from the hourly
 snapshots, which list every auction.
 
-Play mode uses a copy of the cloud's history (`cloud_history.sqlite`); your old PC history is left as it was.
+Play mode no longer downloads the cloud's full history (about 55 MB each time it changed): the cloud already
+works out the deals. If you have an old `companion\cloud_history.sqlite`, nothing uses it any more and you can
+delete it. Your old PC history is left as it was.
+
+The addon keeps only a short history of its own (3 days of points, then one summary a day for 14 days, and at
+most one full-scan point per item a day), so the saved file stays small. The long history lives in the cloud.
 
 ### Already ran the PC companion? Send its history to the cloud (once)
 So the cloud doesn't start from zero: with `[cloud]` repo and token set in `config.ini`, run
@@ -303,7 +309,9 @@ deal: its reason, resale price, expected profit and where to sell it (e.g. Black
 A "Sell at Blackwater" (or "Sell at Horde") deal checks the volume there: how many sell a day, whether sales
 held up in the last day, how many are listed there at or under your price, and (from 0.9 on, once 12 watched
 hours have it) how many sold at your price or above. It never suggests more than one day of those sales, or
-half of what's listed there. If your units would sell within 12 hours it says **(quick)** in the Why column;
+half of what's listed there, and the ones already listed there at or under your price count as ahead of
+yours: everything has to sell within 2 days, or the trip isn't suggested. A good track record never raises
+the confidence of a trip whose sales have slowed. If your units would sell within 12 hours it says **(quick)** in the Why column;
 slow ones lose confidence. Sales are only seen in hours the companion watched, so leave it running.
 
 ## Price floors
