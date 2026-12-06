@@ -228,6 +228,19 @@ function renderHouses() {
 // Volume, graded as the companion grades it: units a day sold at the deal's price at the house you sell at
 const volumeOf = perDayAt => perDayAt >= 1000 ? ["Very high volume", 1.5] : perDayAt >= 100 ? ["High volume", 1.25] : ["", 1];
 const score = d => d[4] * d[5] * volumeOf(d[9] || 0)[1];
+// When to list at a house, from the hourly data: [thin start hour UTC, usual lowest then, cheapest start hour UTC,
+// usual lowest then, days it ran out or nearly, days seen, start hour UTC of the most new listings]; shown on this
+// phone's clock
+const hourSpan = utc => { const h = ((utc - new Date().getTimezoneOffset() / 60) % 24 + 24) % 24;
+  const two = n => String(Math.round(n) % 24).padStart(2, "0"); return `${two(h)}:00–${two(h + 3)}:00`; };
+const timingText = (id, kind) => {
+  const t = (((state.data.houses[kind] || {}).items || {})[id] || [])[11];
+  if (!t || t[0] == null || t[2] == null) return "";
+  return `<span class="sub">Best time to list at ${esc(kind)}: <b>${hourSpan(t[0])}</b>${t[1] ? `, usually ${money(t[1])}` : ""}`
+    + ` · cheapest ${hourSpan(t[2])} (${money(t[3])})`
+    + (t[4] ? ` · ran out or nearly on ${t[4]} of ${t[5]} days` : "")
+    + (t[6] != null ? ` · most new listings from ${hourSpan(t[6]).slice(0, 5)}` : "") + `</span>`;
+};
 const volumeBadge = perDayAt => { const [label] = volumeOf(perDayAt || 0); return label ? `<span class="vol">${label}</span> ` : ""; };
 
 function card(id, right, sub, extra = "") {
@@ -248,7 +261,8 @@ function render() {
       card(id, `<span class="good">+${money(profit)}</span>`,
         `${volumeBadge(perDayAt)}Buy ${units} at <b>${esc(buyAt)}</b> ${money(low)} → sell at <b>${esc(sellAt)}</b> ${money(sell)}<br>
          Sells there at that price: <b>${perDay(perDayAt)}</b> a day (${money(valueAt || 0)})
-         · last hour ${lastHour(((state.data.houses[sellAt] || {}).items || {})[id])}`,
+         · last hour ${lastHour(((state.data.houses[sellAt] || {}).items || {})[id])}`
+         + (timingText(id, sellAt) ? `<br>${timingText(id, sellAt)}` : ""),
         `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`
         + ((reasons || []).length ? `<details><summary class="sub">Why</summary>${reasons.map(r => `<div class="sub">${esc(r)}</div>`).join("")}</details>` : ""))).join("")
       : `<div class="empty">No flips right now.<br><br>A flip needs 10 hours of prices, and proof from recorded sales that enough sells at the other auction house at the higher price.</div>`;
@@ -448,7 +462,8 @@ function renderMine() {
           + (done ? ` · ${ago(done)}` : "")
           + (st === "listed" && ahead != null ? `<br><b>${ahead}</b> listed cheaper than yours · about <b>${perDay(perDayThere)}</b> sell a day` : "")
           + (advice ? `<br><span class="bad">More are ahead of yours than sell in a day.</span> Relist at <b>${money(advice)}</b>
-              to have at most a day's sales ahead (cancelling loses the deposit).` : ""));
+              to have at most a day's sales ahead (cancelling loses the deposit).` : "")
+          + ((st === "waiting" || st === "listed" || st === "expired") && timingText(id, kind) ? `<br>${timingText(id, kind)}` : ""));
       }).join("")
     : `<div class="empty">${rows.length ? "None of your auctions in this group." : `No auctions of yours up.<br><br>Post something at the
        auction house with play mode running and type /reload: it shows up here, and your phone gets an alert when it sells.`}</div>`);
@@ -524,6 +539,7 @@ function openItem(id) {
       <div class="stat"><div class="k">Best day to buy</div><div class="v">${r[7] || "needs 14 days"}</div></div>
       ${other}
     </div>
+    ${Object.keys(state.data.houses).map(k => timingText(id, k)).filter(Boolean).map(x => `<div class="line">${x}</div>`).join("")}
     <div class="chart">${spark(r[8])}</div>
     <a class="btn" href="https://www.wowhead.com/forever/item=${id}" target="_blank" rel="noopener">Open on Wowhead</a>`;
   $("sheet").classList.add("open"); $("sheetBg").style.display = "block";

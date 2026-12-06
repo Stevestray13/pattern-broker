@@ -314,6 +314,26 @@ yours: everything has to sell within 2 days, or the trip isn't suggested. A good
 the confidence of a trip whose sales have slowed. If your units would sell within 12 hours it says **(quick)** in the Why column;
 slow ones lose confidence. Sales are only seen in hours the companion watched, so leave it running.
 
+## When to list
+
+Some items run thin at the same time most days. Thorium Headed Arrows at Blackwater, for example, are often
+nearly gone in the early morning, then a flood of new listings arrives in the afternoon and the price drops. From
+14 days of hourly snapshots, the app finds, per item and auction house:
+
+- the 3 hours with the fewest listed, and the usual lowest price then;
+- the 3 hours when it's cheapest;
+- how many days it ran out or nearly (under a tenth of the usual number listed);
+- the 3 hours when the most new listings arrive.
+
+It's only shown when the item sells at least 2 a day, has been seen on 5 or more days, the thin hours have at most
+60% of the usual listings, and the lowest price then is at least 8% above the cheapest hours. It shows:
+
+- in the addon, on the item's tooltip and below a deal's reasons;
+- in the phone app, on flips, on your own auctions and in the item details.
+
+Times are on your own PC's or phone's clock. The idea: list in the thin hours, at the higher price, but only as
+many as sell before the flood. Keep the rest for later.
+
 ## Price floors
 
 `/pb floors` (or the Floors button in the Deals window) lists items with a price floor: a price where far more units
