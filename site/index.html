@@ -258,13 +258,36 @@ function card(id, right, sub, extra = "") {
 function render() {
   const m = $("main");
   const it = items();
+  const flipMode = store.get("pb.flipMode") || "cons";
+  if (state.tab === "deals" && flipMode === "cons") {
+    // every consumable and ammunition flip, both directions, ranked by profit a day: the price gap after the cut
+    // times the units a day that sell at the other house. Row: [item, sell at, buy from, buy to, sell for, net each,
+    // margin per mille, sold a day there at the price, units, profit, listed there at or under the price,
+    // 1 if sold out there, confidence]
+    const rows = Object.entries(state.data.consumables || {}).flatMap(([buyAt, list]) => list.map(r => [buyAt, r]));
+    rows.sort((a, b) => b[1][9] - a[1][9]);
+    m.innerHTML = chipRow("flipChips", FLIP_MODES, flipMode)
+      + (rows.length ? `<div class="section">Consumables: best flips by price gap × volume</div>` + rows.map(([buyAt, [id, sellAt, buy, buyTo, sell, netEach, margin, perDayAt, units, profit, ahead, soldOut, conf]]) =>
+        card(id, `<span class="good">+${money(profit)}</span>`,
+          `${volumeBadge(perDayAt)}Buy ${units} at <b>${esc(buyAt)}</b> ${money(buy)}${buyTo !== buy ? `–${money(buyTo)}` : ""}
+           → sell at <b>${esc(sellAt)}</b> ${money(sell)}<br>
+           Gap <b>${pct(margin / 1000)}</b> after the cut (${money(netEach)} each) · sells there: <b>${perDay(perDayAt)}</b> a day
+           · ${soldOut ? "" : `${ahead} listed there at or under it`}`
+          + (soldOutText(id, sellAt) ? `<br>${soldOutText(id, sellAt)}` : "")
+          + (timingText(id, sellAt) ? `<br>${timingText(id, sellAt)}` : ""),
+          `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`)).join("")
+      : `<div class="empty">No consumable flips right now.</div>`);
+    m.querySelectorAll("#flipChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.flipMode", b.dataset.k); render(); });
+    m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+    return;
+  }
   if (state.tab === "deals") {
     // every flip from both houses, most profit first. Deal row: [item, buy price, sell price, units, profit,
     // confidence, why, reasons, house to sell at, units a day sold there at the price or more, their value a day]
     const flips = Object.entries(state.data.deals || {}).flatMap(([buyAt, rows]) => rows.filter(d => d[8]).map(d => [buyAt, d]));
     // ranked like the companion ranks each house: profit x confidence, lifted for items that sell in bulk
     flips.sort((a, b) => score(b[1]) - score(a[1]) || b[1][4] - a[1][4]);
-    m.innerHTML = flips.length ? `<div class="section">Buy at one auction house, sell at the other</div>` + flips.map(([buyAt, [id, low, sell, units, profit, conf, why, reasons, sellAt, perDayAt, valueAt]]) =>
+    m.innerHTML = chipRow("flipChips", FLIP_MODES, flipMode) + (flips.length ? `<div class="section">Buy at one auction house, sell at the other</div>` + flips.map(([buyAt, [id, low, sell, units, profit, conf, why, reasons, sellAt, perDayAt, valueAt]]) =>
       card(id, `<span class="good">+${money(profit)}</span>`,
         `${volumeBadge(perDayAt)}Buy ${units} at <b>${esc(buyAt)}</b> ${money(low)} → sell at <b>${esc(sellAt)}</b> ${money(sell)}<br>
          Sells there at that price: <b>${perDay(perDayAt)}</b> a day (${money(valueAt || 0)})
@@ -273,7 +296,8 @@ function render() {
          + (timingText(id, sellAt) ? `<br>${timingText(id, sellAt)}` : ""),
         `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`
         + ((reasons || []).length ? `<details><summary class="sub">Why</summary>${reasons.map(r => `<div class="sub">${esc(r)}</div>`).join("")}</details>` : ""))).join("")
-      : `<div class="empty">No flips right now.<br><br>A flip needs 10 hours of prices, and proof from recorded sales that enough sells at the other auction house at the higher price.</div>`;
+      : `<div class="empty">No flips right now.<br><br>A flip needs 10 hours of prices, and proof from recorded sales that enough sells at the other auction house at the higher price.</div>`);
+    m.querySelectorAll("#flipChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.flipMode", b.dataset.k); render(); });
   } else if (state.tab === "sales") {
     renderSales();
     return;
@@ -444,6 +468,7 @@ const MINE_FILTERS = [["all", "All"], ["listed", "Listed"], ["relist", "Relist"]
 const mineKind = r => r[12] ? "relist" : r[5];
 const cutOf = kind => kind === "Blackwater" ? 0.15 : 0.05;
 const signed = c => `${c < 0 ? "-" : "+"}${money(Math.abs(c))}`;
+const FLIP_MODES = [["cons", "Consumables"], ["all", "All flips"]];
 function chipRow(id, list, current, counts) {
   return `<div class="chips" id="${id}">` + list.map(([k, label]) =>
     `<button class="pill ${k === current ? "on" : ""}" data-k="${k}">${label}${counts && counts[k] != null ? ` ${counts[k]}` : ""}</button>`).join("") + `</div>`;

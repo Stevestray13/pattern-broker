@@ -355,6 +355,8 @@ def write_app_data(db, houses: dict, deals: dict, item_names: dict, watchlist: l
                     for item, g in (h.get("gone") or {}).items()}
         data["houses"][kind] = {"id": h["id"], "snapshot": h["snapshot"], "items": items, "soldOut": sold_out}
         used.update(sold_out)
+        data.setdefault("consumables", {})[kind] = h.get("consumables") or []
+        used.update(r[0] for r in data["consumables"][kind])
     data["mine"] = my_auctions_for_app(db)
     costs = trade_costs()
     data["costs"] = {r[1]: costs[r[1]] for r in data["mine"] if r[1] in costs}    # what you paid each, for profit

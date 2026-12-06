@@ -1387,6 +1387,7 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
         h["log"] = [(meta[r[0]][0], r[0], r[1], r[2], r[3], meta[r[0]][1]) for r in rows[:LOG_PER_HOUSE]]
         h["log"] += [("Craft", r[0], r[3], r[4], r[5], raw_crafts[r[0]]) for r in h["crafts"]]
         h["record"] = record_summary(record, kind)
+    consumable_board(out_houses, item_class)
     for h in out_houses.values():
         h.pop("by_item", None)
     return out_houses, out_deals
@@ -1623,6 +1624,56 @@ def read_trades(db, cfg) -> int:
 
 def _blend(t, prior: float, k: float) -> float:
     return (t[1] + k * prior) / (t[0] + k)
+
+
+# =========================================================================== consumable flips
+CONSUMABLE_CLASSES = (0, 6)         # Blizzard item classes: consumables (potions, food, scrolls...), ammunition
+BOARD_MARGIN = 0.95                 # buy only what leaves at least 5% after the cut
+BOARD_MIN_PROFIT = 100              # copper a day: 1s, so the list isn't cluttered with nothing
+BOARD_ROWS = 100                    # per house you buy at
+
+
+def consumable_board(houses: dict, item_class: dict):
+    """Every consumable and ammunition flip between the houses, ranked by what it makes in a day: the price gap
+    after the cut, times the units a day that sell at the other house at that price (no more than a day of them,
+    half of what's listed there, and room behind what's already listed there; half a day when it's sold out).
+    houses[kind]["consumables"] = [[item, sell at, buy from, buy to, sell for, net each, margin per mille,
+    sold a day there at the price, units, profit, listed there at or under the price, sold out there, conf]]."""
+    for kind, h in houses.items():
+        rows = []
+        for other, oh in houses.items():
+            if other == kind:
+                continue
+            ocut = oh["cut"]
+            for item, s in h["items"].items():
+                if item_class.get(item) not in CONSUMABLE_CLASSES or s["mixed"] or not s["low"]:
+                    continue
+                o, empty = oh["items"].get(item), False
+                if not o:
+                    o, empty = (oh.get("gone") or {}).get(item), True
+                if not o or o["mixed"] or (o["sold_per_day"] or 0) < 1 or o["sales_hours"] < MIN_SALES_HOURS:
+                    continue
+                resale = min(o["fair"], o.get("avg3") or o["fair"]) if empty else min(o["fair"], o["low"])
+                net = resale * (1 - ocut)
+                if net * BOARD_MARGIN <= s["low"]:
+                    continue
+                vol = trip_volume(o, resale, [] if empty else oh["by_item"].get(item, []))
+                if vol["per_day"] < 1:
+                    continue
+                room = (int(vol["per_day"] / 2) if empty else
+                        int(min(vol["per_day"], o["units"] / 2, vol["per_day"] * MAX_DAYS_TO_SELL - vol["ahead"])))
+                lots = take(h["by_item"].get(item, []), net * BOARD_MARGIN, room) if room >= 1 else []
+                profit = lots_profit(lots, resale, ocut) if lots else 0
+                if profit < BOARD_MIN_PROFIT:
+                    continue
+                units = sum(q for _, q in lots)
+                cost = sum(p * q for p, q in lots)
+                conf = round(confidence(o) * (0.85 if empty else 1) * (1 if vol["steady"] else 0.8))
+                rows.append([item, other, lots[0][0], lots[-1][0], round(resale), round(net - cost / units),
+                             round((net * units / cost - 1) * 1000), round(vol["per_day"], 1), units, profit,
+                             vol["ahead"], 1 if empty else 0, conf])
+        rows.sort(key=lambda r: r[9], reverse=True)
+        h["consumables"] = rows[:BOARD_ROWS]
 
 
 def learned_factor(record: dict | None, label: str, kind: str, item: int):
@@ -1930,6 +1981,15 @@ def write_lua(path: Path, houses: dict[str, dict], deals: dict[str, list], item_
                        w["weekday_price"], w["weekend_price"], 1 if w["one_sided"] else None]
                 out.append(f"      [{item}] = {{{', '.join(lua_val(v) for v in row)}}},")
         out.append("    } },")
+    out.append("  },")
+    # consumables[kind] = { {item, sell at, buy from, buy to, sell for, net each, margin per mille, sold a day
+    #   there at the price, units, profit, listed there at or under the price, 1 if sold out there, confidence} }
+    out.append("  consumables = {")
+    for kind, h in houses.items():
+        out.append(f"    [{lua_str(kind)}] = {{")
+        for row in h.get("consumables") or []:
+            out.append(f"      {{{', '.join(lua_val(v) for v in row)}}},")
+        out.append("    },")
     out.append("  },")
     # floors[kind][item] = {floor price, units at it, units cheaper, units between it and the next price,
     #   next price, days of sales to clear it, units of it ending within 2 hours, flip profit, flip units}
