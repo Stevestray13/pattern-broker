@@ -665,6 +665,70 @@ def _ratio(a: list[float], b: list[float]) -> float | None:
     return statistics.median(a) / mb if mb else None
 
 
+# =========================================================================== when to list
+TIMING_DAYS = 14                    # look at this many days of hourly snapshots
+TIMING_MIN_DAYS = 5                 # days with most of their hours seen, before any timing is given
+TIMING_WINDOW = 3                   # hours: the thin and cheap stretches are this long
+TIMING_THIN = 0.6                   # thin: at most this share of the usual units listed
+TIMING_DEARER = 1.08                # and the lowest price then at least 8% above the cheapest stretch
+
+
+def list_timing(rows: list[tuple], snaps: list[int], now: int) -> list | None:
+    """When to list at this house, from the hourly snapshots (UTC hours, so each app shows its own clock):
+    [thin start hour, usual lowest price then, cheap start hour, usual lowest price then, days it ran out
+    (none listed, or under a tenth of the usual), days seen, start hour of the most new listings or None].
+    rows = [(ts, low, market, units, sold, new, value)]; snaps = every snapshot time of the house.
+    None when the item doesn't reliably go thin, or the thin hours aren't dearer."""
+    since = now - TIMING_DAYS * DAY
+    seen = {r[0]: r for r in rows if r[0] >= since}
+    hours: dict[int, list] = {h: [] for h in range(24)}
+    per_day: dict[int, int] = {}
+    for ts in snaps:
+        if ts < since:
+            continue
+        r = seen.get(ts)
+        hours[time.gmtime(ts).tm_hour].append((ts, r[3] if r else 0, r[1] if r else None, (r[5] if r else 0) or 0))
+        per_day[ts // DAY] = per_day.get(ts // DAY, 0) + 1
+    days = sum(1 for n in per_day.values() if n >= 18)
+    if days < TIMING_MIN_DAYS:
+        return None
+    all_units = [u for v in hours.values() for _, u, _, _ in v]
+    usual = statistics.median(all_units) if all_units else 0
+    if usual < 5:
+        return None
+    med_units = {h: statistics.median([u for _, u, _, _ in v]) for h, v in hours.items() if v}
+    med_low = {h: statistics.median(lows) for h, v in hours.items() if (lows := [lo for _, _, lo, _ in v if lo])}
+    med_new = {h: statistics.mean([n for _, _, _, n in v]) for h, v in hours.items() if v}
+    if len(med_units) < 20 or len(med_low) < 20:
+        return None
+
+    def window(values: dict, start: int) -> list:
+        return [values[(start + i) % 24] for i in range(TIMING_WINDOW) if (start + i) % 24 in values]
+
+    def mean_of(values: dict, start: int) -> float:
+        got = window(values, start)
+        return statistics.mean(got) if len(got) == TIMING_WINDOW else float("inf")
+
+    thin = min(range(24), key=lambda h: mean_of(med_units, h))
+    cheap = min(range(24), key=lambda h: mean_of(med_low, h))
+    thin_low = [lo for i in range(TIMING_WINDOW) for _, _, lo, _ in hours[(thin + i) % 24] if lo]
+    cheap_low = [lo for i in range(TIMING_WINDOW) for _, _, lo, _ in hours[(cheap + i) % 24] if lo]
+    if not thin_low or not cheap_low:
+        return None
+    thin_p, cheap_p = statistics.median(thin_low), statistics.median(cheap_low)
+    if mean_of(med_units, thin) > usual * TIMING_THIN or thin_p < cheap_p * TIMING_DEARER:
+        return None
+    out = {ts // DAY for v in hours.values() for ts, u, _, _ in v if u < max(1, usual * 0.1)}
+    if thin_p > cheap_p * 2:                         # one stray overpriced listing, not a real price
+        if len(out) < 2:
+            return None
+        thin_p = None
+    flood = None
+    if any(med_new.values()):                        # the stretch with the most new listings: others relisting
+        flood = max(range(24), key=lambda h: sum(window(med_new, h)))
+    return [thin, round(thin_p) if thin_p else None, cheap, round(cheap_p), len(out), days, flood]
+
+
 def weekend_effect(hourly: list[tuple], daily: list[tuple], covered: dict[int, float] | None = None) -> dict | None:
     """hourly = [(ts, low, market, units, sold)], daily = [(day, low, market, units, sold, n)].
     Returns how weekend prices, units listed and sales compare with the weekdays around them, or None."""
@@ -1217,6 +1281,7 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
         if not snap:
             continue
         covered = dict(db.execute("SELECT ts, covered FROM snapshots WHERE house=? AND ts<=?", (house_id, now)))
+        snap_times = sorted(covered)
         hourly: dict[int, list] = {}
         for item, ts, low, market, units, sold, new, value in db.execute(
                 "SELECT item, ts, low, market, units, sold, new, sold_value FROM prices WHERE house=? AND ts<=? "
@@ -1245,6 +1310,9 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
             if item in stats:
                 stats[item]["weekend"] = weekend_effect(rows, daily.get(item, []), covered)
                 stats[item]["floor"] = floor_info(book.get(item, []), stats[item], cut)
+                st = stats[item]                     # only for items that sell, and aren't mixed gear
+                st["timing"] = (list_timing(rows, snap_times, now)
+                                if not replay and not st["mixed"] and (st["sold_per_day"] or 0) >= 2 else None)
         out_houses[kind] = {"id": house_id, "snapshot": snap, "items": stats, "weekend": weekend_index(stats),
                             "levels": level_demand(hourly, covered, item_levels, now), "cut": cut,
                             "by_item": by_item}
@@ -1780,7 +1848,7 @@ def write_lua(path: Path, houses: dict[str, dict], deals: dict[str, list], item_
             row = [s["low"], s["market"], s["units"], s["avg14"], s["avg3"], s["sold_per_day"],
                    s["sell_day"], s["buy_day"], s["hours"], s["days"], 1 if s["mixed"] else None,
                    s.get("sold_hour"), s.get("sold_hour_value"),
-                   s.get("sale24"), s.get("sale7d"), s.get("last_sale"), s.get("last_sale_ts")]
+                   s.get("sale24"), s.get("sale7d"), s.get("last_sale"), s.get("last_sale_ts"), s.get("timing")]
             out.append(f"      [{item}] = {{{', '.join(lua_val(v) for v in row)}}},")
         out.append("    } },")
     out.append("  },")

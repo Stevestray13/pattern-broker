@@ -286,7 +286,7 @@ local function scanFlips(here, books, official)
         if keep then
           out[#out + 1] = {
             id = id, low = first, usual = math.floor(resale + 0.5), units = units, profit = profit,
-            conf = d and d[7] or 50, why = "Sell at " .. other, fromScan = true,
+            conf = d and d[7] or 50, why = "Sell at " .. other, fromScan = true, sellAt = other,
             volume = ns.VolumeOf(perDay),
             reasons = {
               string.format("From your scan %s: buy %d here, %s%s.", ns.Ago(books.t), units, ns.Money(first),
@@ -347,7 +347,7 @@ local function loadDeals()
     -- d = { itemID, name, lowest, sell for, units to buy, expected profit, confidence, why, {reasons},
     --   flips only: house to sell at, units a day sold there at the price or more, their value a day }
     local row = { low = d[3] or 0, usual = d[4] or 0, units = d[5] or 0, profit = d[6] or 0, conf = d[7] or 0,
-                  why = d[8] or "Dip", reasons = {}, volume = ns.VolumeOf(tonumber(d[11]) or 0) }
+                  why = d[8] or "Dip", reasons = {}, volume = ns.VolumeOf(tonumber(d[11]) or 0), sellAt = d[10] }
     for _, r in ipairs(type(d[9]) == "table" and d[9] or {}) do row.reasons[#row.reasons + 1] = r end   -- a copy
     recheck(row, d[1], d[10], snap)
     add(d[1], d[2], row)
@@ -778,6 +778,11 @@ local function showWhy(row)
       local warn = r:find("^Warning") or r:find("^Risk")
       whyTip:AddLine(" ")
       whyTip:AddLine(r, warn and 1 or 0.9, warn and 0.5 or 0.9, warn and 0.4 or 0.9, true)
+    end
+    local timing = ns.TimingText(d.id, d.sellAt or kind)
+    if timing then
+      whyTip:AddLine(" ")
+      whyTip:AddLine(timing, 0.6, 0.85, 1, true)
     end
     local sales = ns.SalesStats(d.id, d.name)
     if sales then

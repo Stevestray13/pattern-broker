@@ -258,7 +258,7 @@ function ns.Official(itemID, kind)
     low = row[1], market = row[2], units = row[3], avg14 = row[4], avg3 = row[5],
     soldPerDay = row[6], sellDay = row[7], buyDay = row[8], hours = row[9],
     days = row[10], mixed = row[11] == 1, soldHour = row[12], soldHourValue = row[13],
-    sale24 = row[14], sale7d = row[15], lastSale = row[16], lastSaleAt = row[17],
+    sale24 = row[14], sale7d = row[15], lastSale = row[16], lastSaleAt = row[17], timing = row[18],
     snapshot = house.snapshot,
   }
 end
@@ -314,6 +314,38 @@ end
 ---------------------------------------------------------------------------
 -- Formatting
 ---------------------------------------------------------------------------
+-- When to list an item at one house, from the hourly data. timing = { thin start hour (UTC), usual lowest
+-- price then, cheapest start hour (UTC), usual lowest price then, days it ran out or nearly, days seen, start hour
+-- of the most new listings }. Hours are shown on this PC's clock. Returns the long text and a short one, or nil.
+local TIMING_HOURS = 3
+local function localHour(utcHour)
+  local now = time()
+  local offset = math.floor((now - time(date("!*t", now))) / 3600 + 0.5)
+  return (utcHour + offset) % 24
+end
+local function span(utcHour)
+  local h = localHour(utcHour)
+  return string.format("%02d:00-%02d:00", h, (h + TIMING_HOURS) % 24)
+end
+function ns.TimingText(itemID, kind)
+  local o = ns.Official(itemID, kind)
+  local t = o and o.timing
+  if type(t) ~= "table" or not t[1] or not t[3] or not t[4] then return nil end
+  local long = string.format("Best time to list at %s: %s, when few are listed%s. Cheapest %s (usually %s)",
+    kind, span(t[1]), t[2] and (" and the lowest is usually " .. ns.Money(t[2])) or "", span(t[3]), ns.Money(t[4]))
+  if (t[5] or 0) > 0 then
+    long = long .. string.format("; it ran out or nearly on %d of the last %d days", t[5], t[6] or 0)
+  end
+  long = long .. "."
+  if t[7] then
+    long = long .. string.format(" Most new listings arrive %s: list before then, and only what sells by then.",
+      span(t[7]))
+  end
+  local short = span(t[1]) .. (t[2] and (", about " .. ns.Money(t[2])) or "")
+    .. "  ·  cheapest " .. span(t[3])
+  return long, short
+end
+
 function ns.Money(copper)
   if not copper then return "?" end
   copper = math.floor(copper + 0.5)

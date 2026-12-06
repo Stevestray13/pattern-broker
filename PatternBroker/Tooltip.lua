@@ -59,6 +59,11 @@ function ns.TooltipLines(itemID)
     lines[#lines + 1] = { "Sold per day (estimate)", string.format("%s %s  ·  Blackwater %s", kind,
       perDay(off and off.soldPerDay), perDay(bw and bw.soldPerDay)) }
   end
+  -- when to list it, at each house where it reliably goes thin
+  for _, k in ipairs({ kind, "Blackwater" }) do
+    local short = k and select(2, ns.TimingText(itemID, k))
+    if short then lines[#lines + 1] = { "Best time to list (" .. k .. ")", short } end
+  end
   local buyAt, d = flipFor(itemID)
   if d then
     -- what it really sold for at each house (listed price of what sold, from the hourly data)

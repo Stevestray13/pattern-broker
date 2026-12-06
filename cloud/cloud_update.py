@@ -348,7 +348,8 @@ def write_app_data(db, houses: dict, deals: dict, item_names: dict, watchlist: l
         items = {}
         for item, s in h["items"].items():
             items[item] = [s["low"], s["market"], s["units"], s["avg14"], s["avg3"], s["sold_per_day"],
-                           s["sell_day"], s["buy_day"], s["spark"], s.get("sold_hour"), s.get("sold_hour_value")]
+                           s["sell_day"], s["buy_day"], s["spark"], s.get("sold_hour"), s.get("sold_hour_value"),
+                           s.get("timing")]
             used.add(item)
         data["houses"][kind] = {"id": h["id"], "snapshot": h["snapshot"], "items": items}
     data["mine"] = my_auctions_for_app(db)
