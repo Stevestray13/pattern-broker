@@ -327,8 +327,18 @@ local function span(utcHour)
   local h = localHour(utcHour)
   return string.format("%02d:00-%02d:00", h, (h + TIMING_HOURS) % 24)
 end
+-- Sold out at a house: none listed at the latest hourly snapshot, but seen in the last 3 days and selling.
+-- Returns { lastSeen = time, lastLow = copper, usual = copper, timing = {...} } or nil.
+function ns.SoldOut(itemID, kind)
+  local data = PatternBroker_Official
+  local house = type(data) == "table" and type(data.houses) == "table" and data.houses[kind]
+  local row = house and house.soldOut and house.soldOut[itemID]
+  if not row then return nil end
+  return { lastSeen = row[1], lastLow = row[2], usual = row[3], timing = row[4] }
+end
+
 function ns.TimingText(itemID, kind)
-  local o = ns.Official(itemID, kind)
+  local o = ns.Official(itemID, kind) or ns.SoldOut(itemID, kind)
   local t = o and o.timing
   if type(t) ~= "table" or not t[1] or not t[3] or not t[4] then return nil end
   local long = string.format("Best time to list at %s: %s, when few are listed%s. Cheapest %s (usually %s)",

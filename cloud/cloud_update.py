@@ -351,7 +351,10 @@ def write_app_data(db, houses: dict, deals: dict, item_names: dict, watchlist: l
                            s["sell_day"], s["buy_day"], s["spark"], s.get("sold_hour"), s.get("sold_hour_value"),
                            s.get("timing")]
             used.add(item)
-        data["houses"][kind] = {"id": h["id"], "snapshot": h["snapshot"], "items": items}
+        sold_out = {item: [g["last_seen"], g["last_low"], g["fair"], g.get("timing")]
+                    for item, g in (h.get("gone") or {}).items()}
+        data["houses"][kind] = {"id": h["id"], "snapshot": h["snapshot"], "items": items, "soldOut": sold_out}
+        used.update(sold_out)
     data["mine"] = my_auctions_for_app(db)
     costs = trade_costs()
     data["costs"] = {r[1]: costs[r[1]] for r in data["mine"] if r[1] in costs}    # what you paid each, for profit

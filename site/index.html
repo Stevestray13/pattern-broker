@@ -233,8 +233,15 @@ const score = d => d[4] * d[5] * volumeOf(d[9] || 0)[1];
 // phone's clock
 const hourSpan = utc => { const h = ((utc - new Date().getTimezoneOffset() / 60) % 24 + 24) % 24;
   const two = n => String(Math.round(n) % 24).padStart(2, "0"); return `${two(h)}:00–${two(h + 3)}:00`; };
+// sold out at a house: none listed now, but seen in the last 3 days: [last seen, lowest then, usual, timing]
+const soldOutOf = (id, kind) => ((state.data.houses[kind] || {}).soldOut || {})[id];
+const soldOutText = (id, kind) => {
+  const g = soldOutOf(id, kind);
+  return g ? `<span class="good">None listed at ${esc(kind)} now</span> <span class="sub">(last ${money(g[1])} ${ago(g[0])},
+    usual ${money(g[2])}): yours would set the price.</span>` : "";
+};
 const timingText = (id, kind) => {
-  const t = (((state.data.houses[kind] || {}).items || {})[id] || [])[11];
+  const t = (((state.data.houses[kind] || {}).items || {})[id] || [])[11] || (soldOutOf(id, kind) || [])[3];
   if (!t || t[0] == null || t[2] == null) return "";
   return `<span class="sub">Best time to list at ${esc(kind)}: <b>${hourSpan(t[0])}</b>${t[1] ? `, usually ${money(t[1])}` : ""}`
     + ` · cheapest ${hourSpan(t[2])} (${money(t[3])})`
@@ -262,6 +269,7 @@ function render() {
         `${volumeBadge(perDayAt)}Buy ${units} at <b>${esc(buyAt)}</b> ${money(low)} → sell at <b>${esc(sellAt)}</b> ${money(sell)}<br>
          Sells there at that price: <b>${perDay(perDayAt)}</b> a day (${money(valueAt || 0)})
          · last hour ${lastHour(((state.data.houses[sellAt] || {}).items || {})[id])}`
+         + (soldOutText(id, sellAt) ? `<br>${soldOutText(id, sellAt)}` : "")
          + (timingText(id, sellAt) ? `<br>${timingText(id, sellAt)}` : ""),
         `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`
         + ((reasons || []).length ? `<details><summary class="sub">Why</summary>${reasons.map(r => `<div class="sub">${esc(r)}</div>`).join("")}</details>` : ""))).join("")
@@ -539,7 +547,7 @@ function openItem(id) {
       <div class="stat"><div class="k">Best day to buy</div><div class="v">${r[7] || "needs 14 days"}</div></div>
       ${other}
     </div>
-    ${Object.keys(state.data.houses).map(k => timingText(id, k)).filter(Boolean).map(x => `<div class="line">${x}</div>`).join("")}
+    ${Object.keys(state.data.houses).flatMap(k => [soldOutText(id, k), timingText(id, k)]).filter(Boolean).map(x => `<div class="line">${x}</div>`).join("")}
     <div class="chart">${spark(r[8])}</div>
     <a class="btn" href="https://www.wowhead.com/forever/item=${id}" target="_blank" rel="noopener">Open on Wowhead</a>`;
   $("sheet").classList.add("open"); $("sheetBg").style.display = "block";
