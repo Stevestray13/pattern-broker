@@ -677,8 +677,7 @@ local function update()
   if view == "consumables" then
     panel.status:SetText(house and string.format("Buy at %s - %d consumable flip%s - %s", kind, n, n == 1 and "" or "s",
       age) or "No price data loaded")
-    panel.empty:SetText(n > 0 and "" or "No consumable flips from this auction house right now.
-"
+    panel.empty:SetText(n > 0 and "" or "No consumable flips from this auction house right now.\n"
       .. "Try the other house with the buttons on the right, or start play mode and /reload.")
   elseif view == "trades" then
     panel.status:SetText(tradesStatus())
