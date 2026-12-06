@@ -46,7 +46,13 @@ function ns.TooltipLines(itemID)
   -- the newest lowest price at your faction's house and at Blackwater, with how old it is
   for _, k in ipairs({ kind, "Blackwater" }) do
     local l = k and latest(itemID, k)
-    if l then
+    local gone = k and ns.SoldOut(itemID, k)
+    local snap = gone and PatternBroker_Official.houses[k].snapshot or 0
+    if gone and (not l or (l.t or 0) <= snap) then
+      lines[#lines + 1] = { string.format("%s: none listed (%s)", k, ns.Ago(snap)),
+        string.format("last %s (%s)  ·  usual %s", ns.Money(gone.lastLow or 0), ns.Ago(gone.lastSeen),
+          ns.Money(gone.usual or 0)) }
+    elseif l then
       lines[#lines + 1] = { string.format("%s lowest (%s%s)", k, l.mine and "your scan, " or "", ns.Ago(l.t)),
         string.format("%s  (%d up)", ns.Money(l.low), l.units or 0) }
     end

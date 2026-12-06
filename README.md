@@ -334,6 +334,12 @@ It's only shown when the item sells at least 2 a day, has been seen on 5 or more
 Times are on your own PC's or phone's clock. The idea: list in the thin hours, at the higher price, but only as
 many as sell before the flood. Keep the rest for later.
 
+**Sold out.** When none are listed at a house at the latest snapshot, but it was seen in the last 3 days and sells
+at least 2 a day, the app still knows it: the tooltip says "none listed", with its last and usual price, and the
+when-to-list advice stays. A trip to that house is still suggested, priced at its usual price (no higher than the
+last 3 days' average), for half a day of its sales, since others relist before long. Its reason starts "None
+listed at Blackwater right now: yours would set the price."
+
 ## Price floors
 
 `/pb floors` (or the Floors button in the Deals window) lists items with a price floor: a price where far more units

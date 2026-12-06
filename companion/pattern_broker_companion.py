@@ -666,6 +666,7 @@ def _ratio(a: list[float], b: list[float]) -> float | None:
 
 
 # =========================================================================== when to list
+SOLD_OUT_DAYS = 3                   # an item none listed now counts as sold out if seen this recently
 TIMING_DAYS = 14                    # look at this many days of hourly snapshots
 TIMING_MIN_DAYS = 5                 # days with most of their hours seen, before any timing is given
 TIMING_WINDOW = 3                   # hours: the thin and cheap stretches are this long
@@ -1096,18 +1097,24 @@ def candidates(item: int, s: dict, rows: list[tuple[int, int]], cut: float, kind
 
     for other, (ostats, ocut, *obook) in others.items():             # cheaper here than at the other house
         o = ostats.get(item)
+        empty = False
+        if not o and len(obook) > 1 and item in obook[1]:          # none listed there now: yours set the price
+            o, empty = obook[1][item], True
         enough = o["hours"] >= FLIP_MIN_HOURS if (o and FLIP_ONLY) else (o and o["days"] >= MIN_DAYS)
         if not o or o["mixed"] or s["mixed"] or not enough or o["sales_hours"] < MIN_SALES_HOURS \
                 or o["sold_per_day"] < 1:
             continue
-        resale = min(o["fair"], o["low"])
-        vol = trip_volume(o, resale, (obook[0] if obook else {}).get(item, []))
+        # sold out there: its usual price, no higher than the last 3 days' average (others will soon relist)
+        resale = min(o["fair"], o.get("avg3") or o["fair"]) if empty else min(o["fair"], o["low"])
+        vol = trip_volume(o, resale, [] if empty else (obook[0] if obook else {}).get(item, []))
         if vol["per_day"] < 1 or (FLIP_ONLY and not vol["known"]):
             continue                                     # it doesn't sell there at that price (or not shown yet)
         # at most 1 day of its sales there at your price, and half of what is listed there: others sell too.
         # Listings already there at or under that price sell first, so yours must clear within
         # MAX_DAYS_TO_SELL counting them: when they alone fill that, there's no room for yours.
         room = int(min(vol["per_day"], o["units"] / 2, vol["per_day"] * MAX_DAYS_TO_SELL - vol["ahead"]))
+        if empty:                                        # half a day of sales: others relist before long
+            room = int(vol["per_day"] / 2)
         if room < 1:
             continue
         lots = take(rows, resale * (1 - ocut) * 0.85, room)
@@ -1119,8 +1126,13 @@ def candidates(item: int, s: dict, rows: list[tuple[int, int]], cut: float, kind
             factor = 0.9 * (1.1 if quick else 0.75 if hours > 24 * MAX_DAYS_TO_SELL else 1.0)
             if not vol["steady"]:
                 factor *= 0.8
-            reasons = [f"At {other} it sells for about {gold(resale)} (lowest there now {gold(o['low'])}, "
-                       f"usual {gold(o['fair'])}). After {other}'s {ocut:.0%} cut you keep "
+            if empty:
+                factor *= 0.85                           # yours set the price, until others relist
+            reasons = [(f"None listed at {other} right now (last seen {ago_text(o['last_seen'])}, lowest then "
+                        f"{gold(o['last_low'])}): yours would set the price. Usual there {gold(o['fair'])}; list "
+                        f"at about {gold(resale)}." if empty else
+                        f"At {other} it sells for about {gold(resale)} (lowest there now {gold(o['low'])}, "
+                        f"usual {gold(o['fair'])}).") + f" After {other}'s {ocut:.0%} cut you keep "
                        f"{gold(round(resale * (1 - ocut)))} each.",
                        vol["text"],
                        (f"Quick flip: your {units} would sell in about {hours:.0f} hours there." if quick else
@@ -1294,6 +1306,17 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
             daily.setdefault(item, []).append((day, low, market, units, sold, n))
         stats = {item: item_stats(rows, daily.get(item, []), now, covered)
                  for item, rows in hourly.items() if rows[-1][0] == snap}
+        # sold out: none listed at the latest snapshot, but seen in the last few days and selling. Kept apart
+        # (no price now), for flips into an empty house and for when to list
+        gone: dict[int, dict] = {}
+        if not replay:
+            for item, rows in hourly.items():
+                if rows[-1][0] != snap and rows[-1][0] >= snap - SOLD_OUT_DAYS * DAY and len(rows) >= 24:
+                    g = item_stats(rows, daily.get(item, []), now, covered)
+                    if (g["sold_per_day"] or 0) >= 2 and not g["mixed"]:
+                        g.update(units=0, empty=True, last_seen=rows[-1][0], last_low=rows[-1][1],
+                                 timing=list_timing(rows, snap_times, now))
+                        gone[item] = g
         by_item: dict[int, list[tuple[int, int]]] = {}
         book: dict[int, list[tuple]] = {}
         for item, qty, price, var, left in db.execute(
@@ -1313,7 +1336,8 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
                 st = stats[item]                     # only for items that sell, and aren't mixed gear
                 st["timing"] = (list_timing(rows, snap_times, now)
                                 if not replay and not st["mixed"] and (st["sold_per_day"] or 0) >= 2 else None)
-        out_houses[kind] = {"id": house_id, "snapshot": snap, "items": stats, "weekend": weekend_index(stats),
+        out_houses[kind] = {"id": house_id, "snapshot": snap, "items": stats, "gone": gone,
+                            "weekend": weekend_index(stats),
                             "levels": level_demand(hourly, covered, item_levels, now), "cut": cut,
                             "by_item": by_item}
 
@@ -1324,7 +1348,8 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
     weekday = _day_info(now)[1]
     for kind, h in out_houses.items():
         stats, cut, by_item, levels = h["items"], h["cut"], h["by_item"], h["levels"]
-        others = {k: (o["items"], o["cut"], o["by_item"]) for k, o in out_houses.items() if k != kind}
+        others = {k: (o["items"], o["cut"], o["by_item"], o.get("gone") or {}) for k, o in out_houses.items()
+                  if k != kind}
         dips = {d[0]: d for d in find_deals(stats, by_item, limit=10 ** 6, cut=cut)}
         rows, meta = [], {}
         for item, s in stats.items():
@@ -1850,6 +1875,11 @@ def write_lua(path: Path, houses: dict[str, dict], deals: dict[str, list], item_
                    s.get("sold_hour"), s.get("sold_hour_value"),
                    s.get("sale24"), s.get("sale7d"), s.get("last_sale"), s.get("last_sale_ts"), s.get("timing")]
             out.append(f"      [{item}] = {{{', '.join(lua_val(v) for v in row)}}},")
+        # sold out now (none listed): when it was last seen, its lowest then, its usual price, when to list
+        out.append("    }, soldOut = {")
+        for item, g in (h.get("gone") or {}).items():
+            out.append(f"      [{item}] = {{{lua_val(g['last_seen'])}, {lua_val(g['last_low'])}, "
+                       f"{lua_val(g['fair'])}, {lua_val(g.get('timing'))}}},")
         out.append("    } },")
     out.append("  },")
     out.append("  deals = {")
@@ -2073,6 +2103,16 @@ def gold(copper) -> str:
         return "-"
     g, s, c = copper // 10000, copper % 10000 // 100, copper % 100
     return f"{g}g {s:02d}s" if g else f"{s}s {c:02d}c" if s else f"{c}c"
+
+
+def ago_text(ts: int) -> str:
+    """'40 minutes ago', '3 hours ago', '2 days ago'."""
+    secs = max(0, time.time() - ts)
+    if secs < 5400:
+        return f"{max(1, round(secs / 60))} minutes ago"
+    if secs < 2 * DAY:
+        return f"{round(secs / 3600)} hours ago"
+    return f"{round(secs / DAY)} days ago"
 
 
 def clears(days) -> str:
