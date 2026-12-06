@@ -26,6 +26,17 @@ local VIEWS = {
     { key = "conf",   label = "Conf.",      width = 45,  align = "RIGHT" },
     { key = "why",    label = "Why",        width = 130, align = "LEFT" },
   },
+  consumables = {
+    { key = "name",      label = "Item",      width = 150, align = "LEFT" },
+    { key = "route",     label = "Sell at",   width = 75,  align = "LEFT" },
+    { key = "buy",       label = "Buy",       width = 70,  align = "RIGHT" },
+    { key = "sell",      label = "Sell for",  width = 70,  align = "RIGHT" },
+    { key = "margin",    label = "Gap",       width = 55,  align = "RIGHT" },
+    { key = "perDay",    label = "Sold/day",  width = 70,  align = "RIGHT" },
+    { key = "qty",       label = "Units",     width = 55,  align = "RIGHT" },
+    { key = "dayProfit", label = "Profit",    width = 80,  align = "RIGHT" },
+    { key = "cconf",     label = "Conf",      width = 30,  align = "RIGHT" },
+  },
   weekend = {
     { key = "name",     label = "Item",     width = 200, align = "LEFT" },
     { key = "wdPrice",  label = "Weekdays", width = 90,  align = "RIGHT" },
@@ -56,9 +67,11 @@ local VIEWS = {
     { key = "reason",   label = "Deal",      width = 75,  align = "LEFT" },
   },
 }
-local VIEW_ORDER = { { "deals", "Deals" }, { "weekend", "Weekend" }, { "floors", "Floors" }, { "trades", "My trades" } }
+local VIEW_ORDER = { { "consumables", "Consumables" }, { "deals", "Deals" }, { "weekend", "Weekend" },
+                     { "floors", "Floors" }, { "trades", "My trades" } }
+local VIEW_WIDTH = { consumables = 90, trades = 80 }
 local DEFAULT_SORT = { deals = { "rank", false }, weekend = { "change", true }, floors = { "clearDays", false },
-                       trades = { "t", true } }
+                       trades = { "t", true }, consumables = { "dayProfit", true } }
 
 local HEADER_HELP = {
   low    = "The cheapest listing to buy. For a craft: what the materials for one cost.",
@@ -93,6 +106,16 @@ local HEADER_HELP = {
            .. "on expired or cancelled listings. Units not yet sold don't count yet.",
   state     = "Holding: not listed yet. Listed: on the auction house. Sold: all gone.",
   reason    = "The deal it was bought for. \"Own pick\": it wasn't on the deals list.",
+  route     = "The other auction house, where it sells for more. \"(none)\": none listed there now, so yours "
+           .. "would set the price.",
+  buy       = "The cheapest listing here, and up to what price to buy (still at least 5% profit after the cut).",
+  sell      = "What it sells for there: its lowest now, no higher than its usual price.",
+  margin    = "How much more you get there after the auction house cut (5%; 15% at Blackwater) than you pay here.",
+  perDay    = "Units a day that sell there at that price or more.",
+  qty       = "How many to buy: at most a day of its sales there, half of what's listed there, and room "
+           .. "behind what's already listed there at your price.",
+  dayProfit = "Profit on those units: the price gap times the volume. The list is ranked by this.",
+  cconf     = "Confidence, 0-100, in the price and sales there.",
 }
 
 -- Volume, graded as the companion grades it: units a day sold at the deal's price where you sell.
@@ -107,8 +130,8 @@ local panel, ahHost, window
 local rows = {}
 local deals = {}              -- the rows of the current view
 local kind
-local view = "deals"
-local sortKey, sortDesc = "rank", false
+local view = "consumables"             -- the app focuses on consumable flips: they open first
+local sortKey, sortDesc = "dayProfit", true
 local waitingForNames = false
 local refreshQueued = false
 
@@ -308,7 +331,30 @@ local function scanFlips(here, books, official)
 end
 
 -- Fills `deals` from the companion's file. Returns true if some item names aren't cached yet.
+-- Consumables view: every consumable and ammunition flip from this house to the other, ranked by profit a day
+-- (the price gap after the cut times the units a day that sell there), from the companion's list
+local function loadConsumables()
+  wipe(deals)
+  local data = official()
+  local list = data and type(data.consumables) == "table" and data.consumables[kind] or {}
+  local missing = false
+  for i, c in ipairs(list) do
+    -- c = { item, sell at, buy from, buy to, sell for, net each, margin per mille, sold a day there at the price,
+    --   units, profit, listed there at or under the price, 1 if sold out there, confidence }
+    local name, quality, icon = itemInfo(c[1])
+    if not name then missing = true end
+    deals[#deals + 1] = {
+      rank = i, id = c[1], name = name or ("item " .. c[1]), named = name ~= nil, quality = quality, icon = icon,
+      sellAt = c[2], route = c[2] .. (c[12] == 1 and " (none)" or ""), buy = c[3], buyTo = c[4], sell = c[5],
+      netEach = c[6], margin = (c[7] or 0) / 1000, perDay = c[8] or 0, qty = c[9] or 0, dayProfit = c[10] or 0,
+      ahead = c[11] or 0, soldOut = c[12] == 1, cconf = c[13] or 0, volume = ns.VolumeOf(c[8] or 0),
+    }
+  end
+  return missing
+end
+
 local function loadDeals()
+  if view == "consumables" then return loadConsumables() end
   if view == "weekend" then return loadWeekend() end
   if view == "floors" then return loadFloors() end
   if view == "trades" then return loadTrades() end
@@ -519,6 +565,26 @@ local function fillFloorRow(row, d)
   cells.flip:SetText(d.flip and ns.Money(d.flip) or "-")
 end
 
+local function perDayText(v)
+  if v >= 10 then return string.format("%d", math.floor(v + 0.5)) end
+  return string.format("%.1f", v)
+end
+
+local function fillConsumableRow(row, d)
+  local cells = row.cells.consumables
+  cells.route:SetText(d.route)
+  if d.soldOut then cells.route:SetTextColor(0.3, 1, 0.3) else cells.route:SetTextColor(1, 1, 1) end
+  cells.buy:SetText(ns.Money(d.buy))
+  cells.sell:SetText(ns.Money(d.sell))
+  cells.margin:SetText(ns.Percent(d.margin))
+  cells.perDay:SetText(perDayText(d.perDay))
+  if d.volume then cells.perDay:SetTextColor(unpack(d.volume.color)) else cells.perDay:SetTextColor(1, 1, 1) end
+  cells.qty:SetText(tostring(d.qty))
+  cells.dayProfit:SetText(ns.Money(d.dayProfit))
+  cells.cconf:SetText(tostring(d.cconf))
+  cells.cconf:SetTextColor(confColor(d.cconf))
+end
+
 local function fillTradeRow(row, d)
   local cells = row.cells.trades
   cells.bought:SetText(tostring(d.bought))
@@ -587,6 +653,7 @@ local function update()
     if d and view == "weekend" then fillWeekendRow(row, d) end
     if d and view == "floors" then fillFloorRow(row, d) end
     if d and view == "trades" then fillTradeRow(row, d) end
+    if d and view == "consumables" then fillConsumableRow(row, d) end
     if d and view == "deals" then
       row.cells.low:SetText(ns.Money(d.low))
       row.cells.usual:SetText(ns.Money(d.usual))
@@ -607,7 +674,13 @@ local function update()
   -- deals more than 2 hours old: say so, in red (play mode writes new ones; /reload loads them)
   local stale = house and house.snapshot and ns.now() - house.snapshot > 2 * 3600 and view == "deals" and not scanUsed
   panel.status:SetTextColor(stale and 1 or 1, stale and 0.35 or 0.82, stale and 0.3 or 0)
-  if view == "trades" then
+  if view == "consumables" then
+    panel.status:SetText(house and string.format("Buy at %s - %d consumable flip%s - %s", kind, n, n == 1 and "" or "s",
+      age) or "No price data loaded")
+    panel.empty:SetText(n > 0 and "" or "No consumable flips from this auction house right now.
+"
+      .. "Try the other house with the buttons on the right, or start play mode and /reload.")
+  elseif view == "trades" then
     panel.status:SetText(tradesStatus())
     panel.totals:SetText(tradesTotals())
     panel.empty:SetText(n > 0 and "" or "No trades yet.\nWhen you buy at the auction house, the purchase is tracked here "
@@ -802,6 +875,23 @@ local function showWhy(row)
     end
     whyTip:AddLine(" ")
     whyTip:AddLine("Bought it and the addon didn't notice? Right-click the row.", 0.5, 0.5, 0.5, true)
+  elseif view == "consumables" then
+    whyTip:AddLine(string.format("Buy %d here at %s%s, sell at %s for %s: %s each after the cut (%s), %s in all",
+      d.qty, ns.Money(d.buy), d.buyTo ~= d.buy and (" to " .. ns.Money(d.buyTo)) or "", d.sellAt, ns.Money(d.sell),
+      ns.Money(d.netEach), ns.Percent(d.margin), ns.Money(d.dayProfit)), 1, 0.82, 0, true)
+    whyTip:AddLine(" ")
+    whyTip:AddLine(string.format("About %s a day sell at %s at that price or more. %s",
+      perDayText(d.perDay), d.sellAt, d.soldOut and "None are listed there right now, so yours would set the price: "
+      .. "only half a day of sales is suggested, since others relist before long." or
+      string.format("%d are listed there at or under that price already; they sell first.", d.ahead)),
+      0.9, 0.9, 0.9, true)
+    local timing = ns.TimingText(d.id, d.sellAt)
+    if timing then
+      whyTip:AddLine(" ")
+      whyTip:AddLine(timing, 0.6, 0.85, 1, true)
+    end
+    whyTip:AddLine(" ")
+    for _, l in ipairs(ns.TooltipLines(d.id)) do whyTip:AddDoubleLine(l[1], l[2], 0.7, 0.7, 0.7, 1, 1, 1) end
   elseif view == "trades" then
     local t = d.trade
     local when = date and date("%a %d %b %H:%M", t.t) or tostring(t.t)
@@ -945,7 +1035,7 @@ local function createPanel()
   local prevView
   for _, v in ipairs(VIEW_ORDER) do
     local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    b:SetSize(v[1] == "trades" and 80 or 70, 22)
+    b:SetSize(VIEW_WIDTH[v[1]] or 70, 22)
     if prevView then b:SetPoint("LEFT", prevView, "RIGHT", 4, 0) else b:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -7) end
     b:SetText(v[2])
     b:SetScript("OnClick", function() ns.SetDealsView(v[1]) end)

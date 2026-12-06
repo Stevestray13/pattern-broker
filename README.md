@@ -314,6 +314,22 @@ yours: everything has to sell within 2 days, or the trip isn't suggested. A good
 the confidence of a trip whose sales have slowed. If your units would sell within 12 hours it says **(quick)** in the Why column;
 slow ones lose confidence. Sales are only seen in hours the companion watched, so leave it running.
 
+## Consumable flips
+
+The app opens on **Consumables**: every consumable (potions, elixirs, food, scrolls, bombs...) and ammunition
+flip between your faction's auction house and Blackwater, both ways, ranked by **profit a day**: the price gap
+after the cut times the units a day that sell at the other house at that price.
+
+- **Buy:** the cheapest listings here, only while at least 5% is left after the cut.
+- **Sell for:** its lowest there now, no higher than its usual price.
+- **Units:** at most a day of its sales there, half of what's listed there, and room behind what's already
+  listed there at your price. When it's sold out there, half a day of sales.
+- **Gap:** what you keep there after the cut, against what you pay. **Sold/day** is green at 1,000+ and gold
+  at 100+.
+
+In game it's the first tab of the Deals window. Use the house buttons to see what to buy at each house. In
+the phone app it's the Flips tab; tap **All flips** for everything else.
+
 ## When to list
 
 Some items run thin at the same time most days. Thorium Headed Arrows at Blackwater, for example, are often
