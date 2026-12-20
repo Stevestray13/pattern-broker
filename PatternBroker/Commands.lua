@@ -153,8 +153,6 @@ local function help()
   ns.Print("/pb status - what data is loaded")
   ns.Print("/pb scan - full auction house scan (at the auction house)")
   ns.Print("/pb deals - open or close the Deals window (works anywhere)")
-  ns.Print("/pb weekend - how prices change at the weekend")
-  ns.Print("/pb floors - price floors: big piles of stock, the next price up and how soon they could go")
   ns.Print("/pb list - top 10 deals in chat")
   ns.Print("/pb sales - your latest sales, purchases and expiries")
   ns.Print("/pb record - how earlier suggestions turned out, per reason")
@@ -173,10 +171,6 @@ SlashCmdList.PATTERNBROKER = function(msg)
   elseif cmd == "status" then status()
   elseif cmd == "deals" then
     if ns.ToggleDealsWindow then ns.ToggleDealsWindow() else deals() end
-  elseif cmd == "weekend" then
-    if ns.ShowWeekend then ns.ShowWeekend() end
-  elseif cmd == "floors" or cmd == "floor" then
-    if ns.ShowView then ns.ShowView("floors") end
   elseif cmd == "list" then deals()
   elseif cmd == "minimap" then
     if ns.ToggleMinimapButton then ns.ToggleMinimapButton() end
