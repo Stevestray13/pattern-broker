@@ -171,6 +171,21 @@ fresh as Blizzard publishes them (hourly):
   At login, prices over 2 hours old get a chat note.
 - **Your own `/pb scan` is the freshest:** it updates tooltips and that house's deals straight away.
 
+### Your sales history
+The Deals window's **My trades** has three views (buttons at the top): **Each trade**, **By item** and **By day**.
+- **By item:** bought, average buy price, sold, average sell price after the cut, gold received, profit, units still
+  held, and the return on what the sold ones cost. Click a row for days to sell, how many came back and what the
+  unsold ones are worth at today's lowest price.
+- **By day:** spent, received, profit, sales, purchases, auctions that came back, and a running total. Click a day
+  for every sale and purchase on it.
+- The line at the bottom: total profit, return, the last 7 days, days to sell, sold against came back, and unsold
+  stock at cost and at today's price.
+- `/pb days` and `/pb items` print the same in chat.
+
+Everything is read from your trades (purchases) and your "Auction successful" mail (sales, exact gold after the
+cut), so open your mailbox to bring sales in. Things you never bought (farmed or crafted) count in full as profit.
+Nothing in your saved data is changed.
+
 ### Updating later
 Double-click `pc\install_update.bat`. It downloads the newest version from GitHub, installs the addon and
 updates the companion, keeping your settings, prices and history. Close WoW first, or `/reload` afterwards.

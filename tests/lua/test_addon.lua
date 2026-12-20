@@ -85,6 +85,59 @@ wow.check("trade totals add up", function()
   assert(all.profit == 98980 and all.spent == 602000 and all.received == 401280 and all.held == 1, tostring(all.profit))
 end)
 
+wow.check("sales history: by item and by day, from trades and the mailbox", function()
+  local DAY = 86400
+  local d1, d2, d3 = NOW - 3 * DAY, NOW - 2 * DAY, NOW - DAY
+  ns.db.trades = {
+    { id = 1, item = 15751, name = "Pattern: Blue Suede Bracers", qty = 2, cost = 500000, sold = 1, got = 399000,
+      lost = 0, posts = {}, t = d1, lastSale = d2 },
+    { id = 2, item = 13445, name = "Elixir of Greater Defense", qty = 20, cost = 12000, sold = 10, got = 142500,
+      lost = 0, posts = {}, t = d2, lastSale = d3 },
+  }
+  ns.db.sales = {
+    { kind = "sold", t = d2, item = "Pattern: Blue Suede Bracers", id = 15751, qty = 1, amount = 420000, cut = 21000 },
+    { kind = "sold", t = d3, item = "Elixir of Greater Defense", id = 13445, qty = 10, amount = 150000, cut = 7500 },
+    { kind = "sold", t = d3, item = "Linen Cloth", id = 2589, qty = 20, amount = 20000, cut = 1000 },     -- farmed
+    { kind = "expired", t = d3, item = "Elixir of Greater Defense", id = 13445, qty = 1 },
+  }
+  local items = {}
+  for _, r in ipairs(ns.TradeItems()) do items[r.item] = r end
+  local b = items[15751]
+  assert(b.bought == 2 and b.avgBuy == 250000 and b.sold == 1 and b.received == 399000, "bracers")
+  assert(b.profit == 149000 and b.held == 1 and math.abs(b.days - 1) < 0.01, "bracers profit " .. b.profit)
+  local e = items[13445]
+  assert(e.avgBuy == 600 and e.avgSell == 14250 and e.profit == 136500 and e.expired == 1, "elixir " .. e.profit)
+  local l = items[2589]
+  assert(l.bought == 0 and l.received == 19000 and l.profit == 19000 and l.roi == nil, "farmed linen")
+  local days = ns.TradeDays()
+  assert(#days == 3 and days[1].t == d3, "3 days, newest first")
+  assert(days[1].received == 161500 and days[1].profit == 155500 and days[1].expired == 1, "day 3 " .. days[1].profit)
+  assert(days[2].spent == 12000 and days[2].profit == 149000, "day 2")
+  assert(days[3].spent == 500000 and days[3].profit == 0, "day 1: a purchase, no sale")
+  assert(days[1].running == 304500, "running total " .. days[1].running)
+  local s = ns.TradeSummary()
+  assert(s.profit == 304500 and s.best.item == 15751 and s.expired == 1 and s.held == 11, "summary")
+  assert(s.byHouse.Horde == 161500 + 399000, "all sold at Horde")
+end)
+
+wow.check("/pb days and /pb items print the history", function()
+  wow.prints = {}
+  SlashCmdList.PATTERNBROKER("days")
+  SlashCmdList.PATTERNBROKER("items")
+  local text = table.concat(wow.prints, "\n")
+  assert(text:find("Your last 7 days") and text:find("7 days: spent") and text:find("Best and worst"), text)
+end)
+
+wow.check("the trade views open and fill their rows: by trade, by item, by day", function()
+  local calls = { items = 0, days = 0 }
+  local items, days = ns.TradeItems, ns.TradeDays
+  ns.TradeItems = function() calls.items = calls.items + 1; return items() end
+  ns.TradeDays = function() calls.days = calls.days + 1; return days() end
+  for _, view in ipairs({ "trades", "items", "history" }) do ns.ShowView(view) end
+  ns.TradeItems, ns.TradeDays = items, days
+  assert(calls.items > 0 and calls.days > 0, "items " .. calls.items .. ", days " .. calls.days)
+end)
+
 wow.check("reload prompt: not at 71 minutes, once at 95, never twice for the same prices", function()
   ns = wow.load(prices(71 * 60))
   wow.popups = {}
