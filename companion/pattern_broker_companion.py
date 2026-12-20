@@ -1368,6 +1368,11 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
                 rows.append(row)
                 meta[item] = (c[0]["label"], c[0]["raw_shown"])
         rows = [r for r in rows if keep_deal(r, item_class.get(r[0]))]
+        # consumables selling under 150 a day at the house you'd sell at: left out (for a flip, the other house)
+        def sell_stats(r):
+            at = r[8] if len(r) > 8 and r[8] in out_houses else kind
+            return out_houses[at]["items"].get(r[0]) or (out_houses[at].get("gone") or {}).get(r[0])
+        rows = [r for r in rows if not slow_consumable(item_class.get(r[0]), sell_stats(r))]
         for r in rows:
             label = volume_label(deal_per_day(r))
             if label:
@@ -1388,9 +1393,73 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
         h["log"] += [("Craft", r[0], r[3], r[4], r[5], raw_crafts[r[0]]) for r in h["crafts"]]
         h["record"] = record_summary(record, kind)
     consumable_board(out_houses, item_class)
+    find_outliers(out_houses, item_class)
     for h in out_houses.values():
         h.pop("by_item", None)
     return out_houses, out_deals
+
+
+# =========================================================================== outliers
+# Unusual moments worth a look, per house:
+#   empty  none listed now, though it usually sells EMPTY_MIN_PER_DAY or more a day there: whoever lists first
+#          sets the price (with where to buy it, if the other house has it)
+#   high   the lowest price is SPIKE_RATIO or more times its 7-day average sale price: sell yours now, don't buy
+#   low    the lowest price is LOW_RATIO or less of its 7-day average sale price: a buy chance
+# Prices compared are what units really sold for (sale prices), over at least OUTLIER_MIN_HOURS watched hours,
+# for items selling OUTLIER_MIN_PER_DAY or more a day (consumables: CONSUMABLE_MIN_PER_DAY).
+EMPTY_MIN_PER_DAY = 100
+SPIKE_RATIO, LOW_RATIO = 1.5, 0.6
+SPIKE_SELL_CAP = 2.0                # a high outlier's suggested price: just under the lowest, at most 2x the usual
+OUTLIER_VOLUME_CAP = 100            # a day's sales counted for ranking (estimates of huge volumes are rough)
+OUTLIER_MIN_PER_DAY = 10
+OUTLIER_MIN_HOURS = 10
+OUTLIER_ROWS = 60
+
+
+def find_outliers(houses: dict, item_class: dict):
+    """houses[kind]["outliers"] = [[kind of outlier, item, price now (or last seen), 7-day average sale price
+    (or usual), ratio (per mille), sold a day there, units listed at that price, the other house, its lowest,
+    last seen, suggested price to list at (empty, high)]], strongest first: by the gold at stake in a day
+    (empty: usual price x sales; high: what listing at the suggested price makes over the usual; low: the gap)."""
+    for kind, h in houses.items():
+        rows = []
+        others = {k: o for k, o in houses.items() if k != kind}
+        def elsewhere(item):
+            best = None
+            for k, o in others.items():
+                x = o["items"].get(item)
+                if x and x.get("low") and (not best or x["low"] < best[1]):
+                    best = (k, x["low"])
+            return best or (None, None)
+        for item, g in (h.get("gone") or {}).items():
+            per_day = g.get("sold_per_day") or 0
+            if per_day < EMPTY_MIN_PER_DAY or slow_consumable(item_class.get(item), g):
+                continue
+            usual = round(min(g["fair"], g.get("avg3") or g["fair"]))
+            other, other_low = elsewhere(item)
+            rows.append(["empty", item, g.get("last_low"), usual, None, round(per_day, 1), 0, other, other_low,
+                         g.get("last_seen"), usual, min(per_day, OUTLIER_VOLUME_CAP) * usual])
+        for item, s in h["items"].items():
+            avg, low, per_day = s.get("sale7d"), s.get("low"), s.get("sold_per_day") or 0
+            if not avg or not low or s["mixed"] or s.get("value_hours", 0) < OUTLIER_MIN_HOURS:
+                continue
+            if per_day < OUTLIER_MIN_PER_DAY or slow_consumable(item_class.get(item), s):
+                continue
+            ratio = low / avg
+            volume = min(per_day, OUTLIER_VOLUME_CAP)
+            if ratio >= SPIKE_RATIO:
+                sell_at = min(low - 1, round(avg * SPIKE_SELL_CAP))
+                kind_of, units, score = "high", s["units"], (sell_at - avg) * volume
+            elif ratio <= LOW_RATIO:
+                units = sum(q for p, q in h.get("by_item", {}).get(item, []) if p <= avg * LOW_RATIO)
+                kind_of, sell_at, score = "low", None, (avg - low) * max(1, min(units, volume))
+            else:
+                continue
+            other, other_low = elsewhere(item)
+            rows.append([kind_of, item, low, avg, round(ratio * 1000), round(per_day, 1), units, other, other_low,
+                         None, sell_at, score])
+        rows.sort(key=lambda r: r[-1], reverse=True)
+        h["outliers"] = [r[:-1] for r in rows[:OUTLIER_ROWS]]
 
 
 # =========================================================================== learning from results
@@ -1628,6 +1697,13 @@ def _blend(t, prior: float, k: float) -> float:
 
 # =========================================================================== consumable flips
 CONSUMABLE_CLASSES = (0, 6)         # Blizzard item classes: consumables (potions, food, scrolls...), ammunition
+CONSUMABLE_MIN_PER_DAY = 150        # consumables selling fewer a day at the house you'd sell at aren't worth trading
+
+
+def slow_consumable(item_cls, sell_stats: dict | None) -> bool:
+    """A consumable (or ammunition) selling under CONSUMABLE_MIN_PER_DAY a day, all prices, at the house you'd
+    sell at: left out of every trade list."""
+    return item_cls in CONSUMABLE_CLASSES and (not sell_stats or (sell_stats.get("sold_per_day") or 0) < CONSUMABLE_MIN_PER_DAY)
 BOARD_MARGIN = 0.95                 # buy only what leaves at least 5% after the cut
 BOARD_MIN_PROFIT = 100              # copper a day: 1s, so the list isn't cluttered with nothing
 BOARD_ROWS = 100                    # per house you buy at
@@ -1652,6 +1728,8 @@ def consumable_board(houses: dict, item_class: dict):
                 if not o:
                     o, empty = (oh.get("gone") or {}).get(item), True
                 if not o or o["mixed"] or (o["sold_per_day"] or 0) < 1 or o["sales_hours"] < MIN_SALES_HOURS:
+                    continue
+                if slow_consumable(item_class.get(item), o):
                     continue
                 resale = min(o["fair"], o.get("avg3") or o["fair"]) if empty else min(o["fair"], o["low"])
                 net = resale * (1 - ocut)
@@ -1991,6 +2069,15 @@ def write_lua(path: Path, houses: dict[str, dict], deals: dict[str, list], item_
             out.append(f"      {{{', '.join(lua_val(v) for v in row)}}},")
         out.append("    },")
     out.append("  },")
+    # outliers[kind] = { {"empty"/"high"/"low", item, price now (or last seen), 7-day average sale price (or usual),
+    #   ratio per mille, sold a day there, units at that price, the other house, its lowest, last seen, list at} }
+    out.append("  outliers = {")
+    for kind, h in houses.items():
+        out.append(f"    [{lua_str(kind)}] = {{")
+        for row in h.get("outliers") or []:
+            out.append(f"      {{{', '.join(lua_val(v) for v in row)}}},")
+        out.append("    },")
+    out.append("  },")
     # floors[kind][item] = {floor price, units at it, units cheaper, units between it and the next price,
     #   next price, days of sales to clear it, units of it ending within 2 hours, flip profit, flip units}
     out.append("  floors = {")
@@ -2297,35 +2384,6 @@ def cloud_repo(cfg) -> str:
     return repo
 
 
-def download_cloud_history(repo: str, target: Path) -> bool:
-    """Fetch the cloud updater's history from the 'data' branch into target. True when it changed."""
-    url = f"https://raw.githubusercontent.com/{repo}/data/history.sqlite.gz"
-    tag_file = target.with_suffix(".etag")
-    headers = {"User-Agent": "pattern-broker-companion"}
-    if target.exists() and tag_file.exists():
-        etag, _, modified = tag_file.read_text(encoding="utf-8").partition("\n")
-        if etag.strip():
-            headers["If-None-Match"] = etag.strip()
-        if modified.strip():
-            headers["If-Modified-Since"] = modified.strip()
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300) as resp:
-            packed = resp.read()
-            etag = f"{resp.headers.get('ETag') or ''}\n{resp.headers.get('Last-Modified') or ''}"
-    except urllib.error.HTTPError as err:
-        if err.code == 304:
-            return False
-        if err.code == 404:
-            raise OSError("no cloud history yet: check that the 'Update prices' workflow has run "
-                          "successfully on GitHub") from None
-        raise
-    tmp = target.with_suffix(".download")
-    tmp.write_bytes(gzip.decompress(packed))
-    os.replace(tmp, target)                          # the old copy only goes once the new one is complete
-    tag_file.write_text(etag, encoding="utf-8")
-    return True
-
-
 def cloud_houses(cfg, repo: str, prefer_config: bool = True) -> list[tuple[str, int]]:
     """The houses from config.ini, or else the ones the cloud updater uses (from the phone app's data)."""
     houses = house_list(cfg) if prefer_config else []
@@ -2463,12 +2521,171 @@ def upload_branch(repo: str, token: str, branch: str, name: str, payload: bytes,
         github(token, "POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
 
 
+# =========================================================================== your sales history, sealed
+# The same figures as the addon's My trades > By item / By day (Trades.lua), from the same saved data (read
+# only): purchases from your trades (plus "Auction won" mail from before trade tracking), sales from your
+# "Auction successful" mail. They go to the phone sealed with your passphrase, since the site is public.
+
+def _saved_table(text: str, name: str):
+    at = text.find(f'["{name}"] = {{')
+    if at < 0:
+        return {}
+    value, _ = lua_table(text, text.index("{", at))
+    return value if isinstance(value, dict) else {}
+
+
+def _id_for_name(name, names: dict):
+    """Item ID for a name from the mail, as the addon's ns.ItemIDForName: random-suffix gear by its base name."""
+    if not isinstance(name, str):
+        return None
+    if name in names:
+        return names[name]
+    base = name
+    while " of " in base:
+        base = base.rsplit(" of ", 1)[0]
+        if base in names:
+            return names[base]
+    return None
+
+
+def read_history(cfg) -> dict:
+    """{items: [[item, name, bought, spent, sold, received, profit, held, heldCost, expired, days]],
+        days: [[day, spent, received, profit, sales, buys, expired, running]] (newest first), generated}."""
+    trades, mail, names = [], [], {}
+    for path in saved_variables(cfg):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            trades += [t for t in _saved_table(text, "trades").values() if isinstance(t, dict)]
+            mail += [e for e in _saved_table(text, "sales").values() if isinstance(e, dict)]
+            names.update({k: v for k, v in _saved_table(text, "names").items() if isinstance(k, str)})
+        except (OSError, ValueError, IndexError):
+            continue
+    first = min((int(t.get("t") or 0) for t in trades if t.get("t")), default=None)
+    buys = [{"t": int(t.get("t") or 0), "item": t.get("item"), "name": t.get("name"), "qty": int(t.get("qty") or 0),
+             "cost": int(t.get("cost") or 0), "trade": t} for t in trades if t.get("qty")]
+    buys += [{"t": int(e.get("t") or 0), "item": e.get("id") or _id_for_name(e.get("item"), names), "name": e.get("item"),
+              "qty": int(e.get("qty") or 1), "cost": int(e.get("amount") or 0)}
+             for e in mail if e.get("kind") == "bought" and (first is None or int(e.get("t") or 0) < first)]
+    sold = [{"t": int(e.get("t") or 0), "item": e.get("id") or _id_for_name(e.get("item"), names), "name": e.get("item"),
+             "qty": int(e.get("qty") or 1), "got": int(e.get("amount") or 0) - int(e.get("cut") or 0)}
+            for e in mail if e.get("kind") == "sold"]
+    key = lambda item, name: item if item else f"name:{name}"
+
+    rows: dict = {}
+    def row(item, name):
+        r = rows.setdefault(key(item, name), {"item": item, "name": name, "bought": 0, "spent": 0, "sold": 0,
+                                              "received": 0, "expired": 0, "held": 0, "heldCost": 0.0, "days": []})
+        r["item"] = r["item"] or item
+        r["name"] = r["name"] or name
+        return r
+    for b in buys:
+        r = row(b["item"], b["name"])
+        r["bought"] += b["qty"]
+        r["spent"] += b["cost"]
+        t = b.get("trade")
+        if t:
+            left = max(0, int(t.get("qty") or 0) - int(t.get("sold") or 0))
+            r["held"] += left
+            r["heldCost"] += (int(t.get("cost") or 0) / int(t["qty"]) * left) if t.get("qty") else 0
+            if t.get("lastSale") and int(t["lastSale"]) >= int(t.get("t") or 0):
+                r["days"].append((int(t["lastSale"]) - int(t["t"])) / DAY)
+    for x in sold:
+        r = row(x["item"], x["name"])
+        r["sold"] += x["qty"]
+        r["received"] += x["got"]
+    for e in mail:
+        if e.get("kind") in ("expired", "cancelled"):
+            k = key(e.get("id") or _id_for_name(e.get("item"), names), e.get("item"))
+            if k in rows:
+                rows[k]["expired"] += int(e.get("returned") or e.get("qty") or 1)
+    avg = {k: r["spent"] / r["bought"] for k, r in rows.items() if r["bought"]}
+    items = []
+    for k, r in rows.items():
+        cost = avg.get(k, 0) * min(r["sold"], r["bought"])
+        profit = round(r["received"] - cost)
+        days = round(sum(r["days"]) / len(r["days"]), 2) if r["days"] else None
+        items.append([r["item"], r["name"], r["bought"], r["spent"], r["sold"], r["received"], profit, r["held"],
+                      round(r["heldCost"]), r["expired"], days])
+    items.sort(key=lambda x: -x[6])
+
+    by_day: dict = {}
+    def day(t):
+        k = datetime.fromtimestamp(t).strftime("%Y-%m-%d")
+        return by_day.setdefault(k, {"spent": 0, "received": 0, "profit": 0.0, "sales": 0, "buys": 0, "expired": 0})
+    for b in buys:
+        d = day(b["t"])
+        d["spent"] += b["cost"]
+        d["buys"] += 1
+    for x in sold:
+        d = day(x["t"])
+        d["received"] += x["got"]
+        d["sales"] += 1
+        d["profit"] += x["got"] - avg.get(key(x["item"], x["name"]), 0) * x["qty"]
+    for e in mail:
+        if e.get("kind") in ("expired", "cancelled"):
+            day(int(e.get("t") or 0))["expired"] += 1
+    days, running = [], 0
+    for k in sorted(by_day):
+        d = by_day[k]
+        profit = round(d["profit"])
+        running += profit
+        days.append([k, d["spent"], d["received"], profit, d["sales"], d["buys"], d["expired"], running])
+    days.reverse()
+    return {"generated": int(time.time()), "items": items, "days": days}
+
+
+PASSPHRASE_ROUNDS = 200_000
+
+
+def _keystream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    """data XOR (HMAC-SHA256(key, nonce || block number) for block 0, 1, 2 ...): a stream cipher from the
+    standard library alone, which the phone's browser can repeat with its built-in WebCrypto."""
+    import hashlib
+    import hmac
+    out = bytearray(len(data))
+    for i in range(0, len(data), 32):
+        block = hmac.new(key, nonce + (i // 32).to_bytes(4, "big"), hashlib.sha256).digest()
+        chunk = data[i:i + 32]
+        out[i:i + len(chunk)] = bytes(a ^ b for a, b in zip(chunk, block))
+    return bytes(out)
+
+
+def _keys(passphrase: str, salt: bytes) -> tuple[bytes, bytes]:
+    import hashlib
+    material = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, PASSPHRASE_ROUNDS, 64)
+    return material[:32], material[32:]
+
+
+def seal(obj, passphrase: str) -> dict:
+    """Encrypt obj (as JSON) with the passphrase: PBKDF2-SHA256 keys, an HMAC-SHA256 keystream, and an
+    HMAC-SHA256 tag over everything (encrypt-then-MAC), so a wrong passphrase or tampering is detected."""
+    import hashlib
+    import hmac
+    salt, nonce = os.urandom(16), os.urandom(16)
+    enc, mac = _keys(passphrase, salt)
+    ct = _keystream_xor(enc, nonce, json.dumps(obj, separators=(",", ":")).encode("utf-8"))
+    tag = hmac.new(mac, salt + nonce + ct, hashlib.sha256).digest()
+    b64 = lambda b: base64.b64encode(b).decode()
+    return {"v": 1, "rounds": PASSPHRASE_ROUNDS, "salt": b64(salt), "nonce": b64(nonce), "data": b64(ct), "tag": b64(tag)}
+
+
+def unseal(box: dict, passphrase: str):
+    """The reverse of seal(); raises ValueError for a wrong passphrase or a changed box."""
+    import hashlib
+    import hmac
+    salt, nonce, ct, tag = (base64.b64decode(box[k]) for k in ("salt", "nonce", "data", "tag"))
+    enc, mac = _keys(passphrase, salt)
+    if not hmac.compare_digest(hmac.new(mac, salt + nonce + ct, hashlib.sha256).digest(), tag):
+        raise ValueError("wrong passphrase, or the data was changed")
+    return json.loads(_keystream_xor(enc, nonce, ct))
+
+
 def upload_live(repo: str, token: str, scans: dict, items: dict | None = None, mine: dict | None = None,
-                costs: dict | None = None):
+                costs: dict | None = None, personal: dict | None = None):
     """Your latest scans on the 'live' branch as live.json, for the phone app, with the item details the
     game gave (the cloud adds the ones Blizzard's database lacks)."""
     payload = json.dumps({"generated": int(time.time()), "houses": scans, "items": items or {}, "mine": mine or {},
-                          "costs": costs or {}},
+                          "costs": costs or {}, "personal": personal},
                          separators=(",", ":")).encode()
     upload_branch(repo, token, "live", "live.json", payload, "Your latest auction house scan")
 
@@ -2480,7 +2697,13 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
     items = read_game_items(cfg)
     mine = read_my_auctions(cfg)
     costs = read_trade_costs(cfg)
-    mine_key = json.dumps([mine, costs], sort_keys=True)
+    passphrase = cfg.get("cloud", "passphrase", fallback="").strip()
+    history = read_history(cfg) if passphrase and not passphrase.startswith("PUT_") else None
+    if history is None and not sent.get("_said_passphrase"):
+        print("To see your sales history on the phone, set [cloud] passphrase in config.ini (see config.example.ini).")
+        sent = {**sent, "_said_passphrase": 1}
+    mine_key = json.dumps([mine, costs, history and {k: v for k, v in history.items() if k != "generated"}],
+                          sort_keys=True)
     if (not scans and not items and not mine) or (all(sent.get(k) == v["t"] for k, v in scans.items())
                                                   and len(items) <= sent.get("_items", 0)
                                                   and mine_key == sent.get("_mine", "{}")):
@@ -2490,7 +2713,7 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
             print("Found a full scan, but [cloud] token isn't set in config.ini, so it isn't sent to the phone app.")
         return {**sent, "_warned": 1}
     try:
-        upload_live(repo, token, scans, items, mine, costs)
+        upload_live(repo, token, scans, items, mine, costs, seal(history, passphrase) if history else None)
     except urllib.error.HTTPError as err:
         hint = " Check [cloud] token in config.ini (it needs Contents: Read and write)." if err.code in (401, 403, 404) else ""
         print(f"{datetime.now():%H:%M}  Couldn't send your scan to the phone app (GitHub said {err.code}).{hint}")
@@ -2506,6 +2729,9 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
         up = sum(1 for m in mine.values() if not m.get("state"))
         print(f"{datetime.now():%H:%M}  Sent your auctions: {up} up, {len(mine) - up} finished. "
               f"You'll get a phone alert when one sells.")
+        if history:
+            print(f"{datetime.now():%H:%M}  Sent your sales history, sealed with your passphrase "
+                  f"({len(history['items'])} items, {len(history['days'])} days).")
     return {**sent, **{k: v["t"] for k, v in scans.items()}, "_items": len(items), "_mine": mine_key}
 
 
@@ -2603,6 +2829,30 @@ def download_addon_data(repo: str, target: Path) -> bool:
     return True
 
 
+def toc_version(text: str) -> tuple:
+    """(0, 10, 0) from a .toc's '## Version: 0.10.0' line, () when it has none."""
+    m = re.search(r"^## Version:\s*([\d.]+)", text, re.M)
+    return tuple(int(x) for x in m.group(1).split(".") if x.isdigit()) if m else ()
+
+
+def check_for_update(repo: str, addon: Path):
+    """Say so when the addon installed is older than the one on GitHub (pc\\install_update.bat updates it)."""
+    try:
+        have = toc_version((addon / "PatternBroker.toc").read_text(encoding="utf-8", errors="replace"))
+        url = f"https://raw.githubusercontent.com/{repo}/main/PatternBroker/PatternBroker.toc"
+        req = urllib.request.Request(url, headers={"User-Agent": "pattern-broker-companion"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            latest = toc_version(resp.read().decode("utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return
+    show = lambda v: ".".join(map(str, v)) or "?"
+    if have and latest and have < latest:
+        print(f"Update available: you have Pattern Broker {show(have)}, GitHub has {show(latest)}. "
+              f"Close WoW and run pc\\install_update.bat.")
+    elif have:
+        print(f"Pattern Broker {show(have)}: up to date.")
+
+
 def cmd_play(cfg):
     """While you play: keep the addon's prices current from the cloud, and send your scans to the phone app.
 
@@ -2620,6 +2870,7 @@ def cmd_play(cfg):
     seen_saves = None
     sent = {}
     print(f"Play mode: prices from github.com/{repo}, scans from your addon. Press Ctrl+C to stop.")
+    check_for_update(repo, addon)
     next_cloud = 0.0
     while True:
         try:

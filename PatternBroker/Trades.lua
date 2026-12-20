@@ -356,6 +356,181 @@ function ns.ForgetTrade(t)
   if ns.RefreshDeals then ns.RefreshDeals() end
 end
 
+---------------------------------------------------------------------------
+-- Your sales history: by item and by day. Read only: built from your trades (what you bought, when, for how
+-- much) and the mailbox log (every "Auction successful" mail: exact gold received after the cut, and when).
+-- Sales of things you never bought (farmed, crafted) count in full: they cost you no gold.
+---------------------------------------------------------------------------
+local function saleHouse(e)
+  return (e.amount or 0) > 0 and (e.cut or 0) / e.amount > 0.1 and "Blackwater" or "Horde"
+end
+
+local function mailItemID(e)
+  return e.id or ns.ItemIDForName(e.item)
+end
+
+-- The day an event fell on, on your PC's clock: "2026-12-19" (sorts by date) and "Sat 19 Dec"
+local function dayKey(t) return date("%Y-%m-%d", t) end
+local function dayLabel(t) return date("%a %d %b", t) end
+
+-- Purchases: your trades, plus "Auction won" mail from before trade tracking started (those have no trade)
+local function purchases()
+  local out, first = {}, nil
+  for _, t in ipairs(trades()) do
+    out[#out + 1] = { t = t.t, item = t.item, name = t.name, qty = t.qty, cost = t.cost or 0, trade = t }
+    if not first or t.t < first then first = t.t end
+  end
+  for _, e in ipairs(ns.db.sales or {}) do
+    if e.kind == "bought" and (not first or e.t < first) then
+      out[#out + 1] = { t = e.t, item = mailItemID(e), name = e.item, qty = e.qty or 1, cost = e.amount or 0 }
+    end
+  end
+  return out
+end
+
+-- Sales: every "Auction successful" mail, at what you received after the cut
+local function sales()
+  local out = {}
+  for _, e in ipairs(ns.db.sales or {}) do
+    if e.kind == "sold" then
+      out[#out + 1] = { t = e.t, item = mailItemID(e), name = e.item, qty = e.qty or 1,
+                        got = (e.amount or 0) - (e.cut or 0), house = saleHouse(e) }
+    end
+  end
+  return out
+end
+
+local function key(item, name) return item or ("name:" .. tostring(name)) end
+
+-- What you paid for each item on average: { [key] = copper each }
+local function averageCosts()
+  local units, paid = {}, {}
+  for _, p in ipairs(purchases()) do
+    local k = key(p.item, p.name)
+    units[k], paid[k] = (units[k] or 0) + p.qty, (paid[k] or 0) + p.cost
+  end
+  local out = {}
+  for k, n in pairs(units) do if n > 0 then out[k] = paid[k] / n end end
+  return out
+end
+
+-- One row per item you bought or sold: { item, name, bought, spent, avgBuy, sold, received, avgSell, profit,
+--   held, heldCost, heldValue, expired, roi, days (average days from purchase to sale) }
+function ns.TradeItems()
+  local by = {}
+  local function row(item, name)
+    local k = key(item, name)
+    by[k] = by[k] or { item = item, name = name, bought = 0, spent = 0, sold = 0, received = 0, expired = 0,
+                       held = 0, heldCost = 0, daysSum = 0, daysN = 0 }
+    local r = by[k]
+    if not r.item then r.item = item end
+    if not r.name or r.name == "" then r.name = name end
+    return r
+  end
+  for _, p in ipairs(purchases()) do
+    local r = row(p.item, p.name)
+    r.bought, r.spent = r.bought + p.qty, r.spent + p.cost
+    local t = p.trade
+    if t then
+      local left = math.max(0, t.qty - (t.sold or 0))
+      r.held, r.heldCost = r.held + left, r.heldCost + (t.qty > 0 and t.cost / t.qty * left or 0)
+      if t.lastSale and t.lastSale >= t.t then r.daysSum, r.daysN = r.daysSum + (t.lastSale - t.t) / ns.DAY, r.daysN + 1 end
+    end
+  end
+  for _, s in ipairs(sales()) do
+    local r = row(s.item, s.name)
+    r.sold, r.received = r.sold + s.qty, r.received + s.got
+  end
+  for _, e in ipairs(ns.db.sales or {}) do
+    if e.kind == "expired" or e.kind == "cancelled" then
+      local r = by[key(mailItemID(e), e.item)]
+      if r then r.expired = r.expired + (e.returned or e.qty or 1) end
+    end
+  end
+  local out = {}
+  for _, r in pairs(by) do
+    r.avgBuy = r.bought > 0 and r.spent / r.bought or nil
+    r.avgSell = r.sold > 0 and r.received / r.sold or nil
+    -- the cost of what sold: at your average price, for as many as you bought (the rest were your own)
+    local cost = (r.avgBuy or 0) * math.min(r.sold, r.bought)
+    r.profit = math.floor(r.received - cost + 0.5)
+    r.roi = cost > 0 and r.profit / cost or nil
+    local o = r.item and ns.Official and ns.Official(r.item, UnitFactionGroup and UnitFactionGroup("player") or "Horde")
+    r.heldValue = r.held > 0 and o and o.low and o.low * r.held or nil
+    r.days = r.daysN > 0 and r.daysSum / r.daysN or nil
+    out[#out + 1] = r
+  end
+  table.sort(out, function(a, b) return a.profit > b.profit end)
+  return out
+end
+
+-- One row per day with a purchase or sale, newest first: { key, label, t, spent, received, profit, sales, units,
+--   buys, expired, running } where profit is on what sold that day (received less what those units cost you)
+-- and running is the profit of that day and every day before it
+function ns.TradeDays()
+  local costs = averageCosts()
+  local by = {}
+  local function day(t)
+    local k = dayKey(t)
+    by[k] = by[k] or { key = k, label = dayLabel(t), t = t, spent = 0, received = 0, profit = 0, sales = 0,
+                       units = 0, buys = 0, expired = 0 }
+    return by[k]
+  end
+  for _, p in ipairs(purchases()) do
+    local d = day(p.t)
+    d.spent, d.buys = d.spent + p.cost, d.buys + 1
+  end
+  for _, s in ipairs(sales()) do
+    local d = day(s.t)
+    local each = costs[key(s.item, s.name)] or 0
+    d.received, d.sales, d.units = d.received + s.got, d.sales + 1, d.units + s.qty
+    d.profit = d.profit + s.got - each * s.qty
+  end
+  for _, e in ipairs(ns.db.sales or {}) do
+    if e.kind == "expired" or e.kind == "cancelled" then local d = day(e.t); d.expired = d.expired + 1 end
+  end
+  local out = {}
+  for _, d in pairs(by) do d.profit = math.floor(d.profit + 0.5); out[#out + 1] = d end
+  table.sort(out, function(a, b) return a.key < b.key end)
+  local running = 0
+  for _, d in ipairs(out) do running = running + d.profit; d.running = running end
+  table.sort(out, function(a, b) return a.key > b.key end)
+  return out
+end
+
+-- Totals over the days on or after `since` (nil: all): { spent, received, profit, sales, expired, days }
+function ns.TradePeriod(since)
+  local total = { spent = 0, received = 0, profit = 0, sales = 0, expired = 0, days = 0 }
+  for _, d in ipairs(ns.TradeDays()) do
+    if not since or d.key >= dayKey(since) then
+      for _, f in ipairs({ "spent", "received", "profit", "sales", "expired" }) do total[f] = total[f] + d[f] end
+      total.days = total.days + 1
+    end
+  end
+  return total
+end
+
+-- The overall picture: { profit, cost, roi, best, worst, soldUnits, expired, days, held, heldCost, heldValue,
+--   byHouse = { [house] = received } }
+function ns.TradeSummary()
+  local items = ns.TradeItems()
+  local s = { profit = 0, cost = 0, soldUnits = 0, expired = 0, held = 0, heldCost = 0, heldValue = 0,
+              daysSum = 0, daysN = 0, byHouse = {} }
+  for _, r in ipairs(items) do
+    s.profit = s.profit + r.profit
+    s.cost = s.cost + (r.avgBuy or 0) * math.min(r.sold, r.bought)
+    s.soldUnits, s.expired = s.soldUnits + r.sold, s.expired + r.expired
+    s.held, s.heldCost, s.heldValue = s.held + r.held, s.heldCost + r.heldCost, s.heldValue + (r.heldValue or 0)
+    if r.days then s.daysSum, s.daysN = s.daysSum + r.days, s.daysN + 1 end
+  end
+  for _, x in ipairs(sales()) do s.byHouse[x.house] = (s.byHouse[x.house] or 0) + x.got end
+  s.roi = s.cost > 0 and s.profit / s.cost or nil
+  s.days = s.daysN > 0 and s.daysSum / s.daysN or nil
+  s.best = items[1] and items[1].profit > 0 and items[1] or nil
+  s.worst = items[#items] and items[#items].profit < 0 and items[#items] or nil
+  return s
+end
+
 ns.OnReady(function()
   ns.db.trades = ns.db.trades or {}
   setupHooks()

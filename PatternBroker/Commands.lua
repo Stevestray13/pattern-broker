@@ -5,6 +5,7 @@ local function count(t) local n = 0; for _ in pairs(t) do n = n + 1 end; return 
 local record                                     -- the track record, below
 
 local function status()
+  ns.Print("Pattern Broker " .. tostring(ns.VERSION) .. ".")
   local data = PatternBroker_Official
   if type(data) == "table" and data.houses then
     for kind, house in pairs(data.houses) do
@@ -118,6 +119,36 @@ local function sales()
   end
 end
 
+-- Your last 7 days, and your best and worst items, in chat
+local function signed(m) return (m < 0 and "-" or "+") .. ns.Money(math.abs(m)) end
+local function days()
+  local list = ns.TradeDays()
+  if #list == 0 then ns.Print("No sales or purchases yet. Open your mailbox to bring your sales in."); return end
+  ns.Print("Your last 7 days (spent / received / profit):")
+  for i = 1, math.min(7, #list) do
+    local d = list[i]
+    ns.Print(string.format("  %s: %s / %s / %s  (%d sold%s)", d.label, ns.Money(d.spent), ns.Money(d.received),
+      signed(d.profit), d.sales, d.expired > 0 and string.format(", %d came back", d.expired) or ""))
+  end
+  local w = ns.TradePeriod(ns.now() - 6 * ns.DAY)
+  ns.Print(string.format("  7 days: spent %s, received %s, profit %s. My trades > By day has every day.", ns.Money(w.spent),
+    ns.Money(w.received), signed(w.profit)))
+end
+local function items()
+  local list = ns.TradeItems()
+  if #list == 0 then ns.Print("No sales or purchases yet."); return end
+  local s = ns.TradeSummary()
+  ns.Print(string.format("Profit %s over %d items%s. Best and worst:", signed(s.profit), #list,
+    s.roi and string.format(" (a %+d%% return)", math.floor(s.roi * 100 + 0.5)) or ""))
+  local function line(r)
+    local sold = r.sold > 0 and string.format("sold %d at %s", r.sold, ns.Money(math.floor(r.avgSell + 0.5))) or "none sold yet"
+    ns.Print(string.format("  %s: %s (%s, %s)", r.name or "?", signed(r.profit), r.bought > 0 and
+      string.format("bought %d at %s", r.bought, ns.Money(math.floor(r.avgBuy + 0.5))) or "farmed or crafted", sold))
+  end
+  for i = 1, math.min(5, #list) do line(list[i]) end
+  if #list > 5 then for i = math.max(6, #list - 2), #list do if list[i].profit < 0 then line(list[i]) end end end
+end
+
 local function help()
   ns.Print("/pb status - what data is loaded")
   ns.Print("/pb scan - full auction house scan (at the auction house)")
@@ -128,6 +159,8 @@ local function help()
   ns.Print("/pb sales - your latest sales, purchases and expiries")
   ns.Print("/pb record - how earlier suggestions turned out, per reason")
   ns.Print("/pb trades - your own trades: bought, sold, profit")
+  ns.Print("/pb days - spent, received and profit for each of your last 7 days")
+  ns.Print("/pb items - your best and worst items, with average buy and sell prices")
   ns.Print("/pb minimap - show or hide the minimap button")
   ns.Print("At the auction house, Deals is also a tab at the bottom.")
 end
@@ -150,5 +183,7 @@ SlashCmdList.PATTERNBROKER = function(msg)
   elseif cmd == "sales" then sales()
   elseif cmd == "record" then record()
   elseif cmd == "trades" or cmd == "trade" then trades()
+  elseif cmd == "days" or cmd == "history" then days()
+  elseif cmd == "items" then items()
   else help() end
 end

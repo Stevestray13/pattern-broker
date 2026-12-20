@@ -1,0 +1,37 @@
+# Checks every change before it's merged: the addon loads and works, the engine and cloud tests pass, and the
+# phone app opens on every tab without a script error. Shown as a tick or cross on each pull request.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lua 5.1 (the game's Lua)
+        run: sudo apt-get update -q && sudo apt-get install -y -q lua5.1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python -m pip install -q pytest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install a browser for the phone app check
+        run: |
+          npm install --no-save --silent playwright@1.63.0
+          npx playwright install --with-deps chromium
+
+      - name: Run every check
+        run: bash tests/run_all.sh

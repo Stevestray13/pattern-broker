@@ -368,6 +368,25 @@ function ns.Money(copper)
   return string.format("%dc", c)
 end
 
+-- Outliers for one item at any house: { { house, "empty"/"high"/"low", now, usual, ratio, sold a day, list at } }
+function ns.OutliersFor(itemID)
+  local data = PatternBroker_Official
+  local out = {}
+  if type(data) ~= "table" or type(data.outliers) ~= "table" then return out end
+  for house, list in pairs(data.outliers) do
+    for _, o in ipairs(list) do
+      if o[2] == itemID then out[#out + 1] = { house, o[1], o[3], o[4], (o[5] or 0) / 1000, o[6], o[11] } end
+    end
+  end
+  return out
+end
+
+-- The addon's version, from its .toc (bumped with every change, so you can tell what's installed)
+do
+  local get = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+  ns.VERSION = get and get("PatternBroker", "Version") or "?"
+end
+
 -- How old the newest prices the addon loaded are (seconds), or nil with none. The game only reads new prices
 -- on /reload or login; play mode keeps the file on disk current, Blizzard publishes hourly.
 function ns.PricesAge()

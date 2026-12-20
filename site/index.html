@@ -30,7 +30,7 @@
   .pill { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px;
     padding: 6px 14px; font-size: 14px; white-space: nowrap; cursor: pointer; }
   .pill.on { background: var(--gold); color: #1a1206; border-color: var(--gold); font-weight: 600; }
-  nav { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
+  nav { display: grid; grid-template-columns: repeat(4, 1fr); position: fixed; bottom: 0; left: 0; right: 0;
     background: var(--panel); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
   nav button { background: none; border: 0; color: var(--muted); padding: 10px 0 12px; font-size: 12px; cursor: pointer; }
   nav button b { display: block; font-size: 18px; margin-bottom: 2px; }
@@ -80,6 +80,20 @@
   .levels { display: flex; gap: 6px; align-items: center; color: var(--muted); }
   .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; scrollbar-width: none; }
   .chips .pill { padding: 5px 12px; font-size: 13px; }
+  .chips.group { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 10px; }
+  .fresh { color: var(--good); } .stale { color: var(--gold); } .old { color: var(--bad); }
+  .nowhead { display: flex; justify-content: space-between; align-items: baseline; margin: 16px 2px 6px; }
+  .nowhead .section { margin: 0; flex: 1; min-width: 0; }
+  .seeall { background: none; border: 0; color: var(--gold); font-size: 13px; cursor: pointer; padding: 0 0 0 10px; white-space: nowrap; }
+  .legend { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
+  .kpi .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+  .kpi .v { font-size: 17px; font-weight: 600; margin-top: 4px; }
+  table.vs { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 14px; }
+  table.vs th { color: var(--muted); font-weight: 500; text-align: right; padding: 6px 4px; font-size: 12px; }
+  table.vs th:first-child, table.vs td:first-child { text-align: left; color: var(--muted); }
+  table.vs td { text-align: right; padding: 6px 4px; border-top: 1px solid var(--line); }
   .chips.sub .pill { background: var(--panel2); }
   .chips.sub .pill.on { background: var(--gold); }
   .count { color: var(--muted); font-size: 12px; margin: 2px 4px 8px; display: flex; justify-content: space-between; gap: 8px; }
@@ -100,17 +114,16 @@
 </header>
 <main id="main"><div class="empty">Loading prices…</div></main>
 <nav id="nav">
-  <button data-tab="deals" class="on"><b>💰</b>Flips</button>
-  <button data-tab="sales"><b>🧾</b>Sales</button>
-  <button data-tab="search"><b>🔍</b>Browse</button>
-  <button data-tab="mine"><b>📦</b>Mine</button>
-  <button data-tab="sold"><b>💸</b>Sold</button>
+  <button data-tab="now" class="on"><b>⚡</b>Now</button>
+  <button data-tab="deals"><b>💰</b>Flips</button>
+  <button data-tab="market"><b>🔍</b>Market</button>
+  <button data-tab="me"><b>📦</b>Me</button>
 </nav>
 <div class="sheet-bg" id="sheetBg"></div>
 <div class="sheet" id="sheet"></div>
 
 <script>
-const state = { data: null, house: null, tab: "deals", query: "", live: null, liveUsed: {}, shown: 100 };
+const state = { data: null, house: null, tab: "now", query: "", live: null, liveUsed: {}, shown: 100 };
 // your own full scans (yours or Auctionator's), sent by the PC companion's play mode to the 'live' branch
 const REPO = (() => {
   const owner = location.hostname.endsWith(".github.io") ? location.hostname.split(".")[0] : "";
@@ -156,6 +169,8 @@ function pct(x) { return `${x > 0 ? "+" : ""}${Math.round(x * 100)}%`; }
 // The page's own version, filled in when the cloud publishes it. When data.json says a newer page is out
 // (the app was left open, or the phone kept an old copy), the page reloads itself.
 const BUILD = "__BUILD__";
+state.prevVisit = +(store.get("pb.lastVisit") || 0);
+store.set("pb.lastVisit", Math.floor(Date.now() / 1000));
 async function load() {
   try {
     const res = await fetch(`data.json?t=${Date.now()}`, { cache: "no-store" });
@@ -212,6 +227,9 @@ async function loadLive() {
 setInterval(() => { if (!document.hidden) loadLive(); }, 120000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadLive(); });
 
+// How fresh a price is: Blizzard publishes hourly, so up to about 75 minutes is as new as it gets
+const freshness = t => { const age = Date.now() / 1000 - t; return age < 4500 ? "fresh" : age < 10800 ? "stale" : "old"; };
+
 function renderHouses() {
   const kinds = Object.keys(state.data.houses);
   $("houses").innerHTML = kinds.map(k => `<button class="pill ${k === state.house ? "on" : ""}" data-h="${esc(k)}">${esc(k)}</button>`).join("")
@@ -221,8 +239,10 @@ function renderHouses() {
   });
   const h = state.data.houses[state.house];
   const mine = state.liveUsed[state.house];
-  $("updated").innerHTML = Object.entries(state.data.houses).map(([k, x]) =>
-    `${esc(k)}: ${state.liveUsed[k] ? `your scan ${ago(state.liveUsed[k])}` : ago(x.snapshot)}`).join("<br>");
+  $("updated").innerHTML = Object.entries(state.data.houses).map(([k, x]) => {
+    const t = state.liveUsed[k] || x.snapshot;
+    return `${esc(k)}: <span class="${freshness(t)}">${state.liveUsed[k] ? "your scan " : ""}${ago(t)}</span>`;
+  }).join("<br>");
 }
 
 // Volume, graded as the companion grades it: units a day sold at the deal's price at the house you sell at
@@ -259,6 +279,38 @@ function render() {
   const m = $("main");
   const it = items();
   const flipMode = store.get("pb.flipMode") || "cons";
+  if (state.tab === "deals" && flipMode === "out") {
+    // unusual moments at either house, strongest first. Row: [empty|high|low, item, now (or last seen), usual sale
+    // price, ratio per mille, sold a day there, units at that price, other house, its lowest, last seen, list at]
+    const WHAT = { empty: ["Empty", "g"], high: ["High", "bad"], low: ["Low", "good"] };
+    const outFilter = store.get("pb.outFilter") || "all";
+    let rows = Object.entries(state.data.outliers || {}).flatMap(([house, list]) => list.map((r, i) => [house, r, i]));
+    const counts = { all: rows.length };
+    rows.forEach(([, r]) => { counts[r[0]] = (counts[r[0]] || 0) + 1; });
+    if (outFilter !== "all") rows = rows.filter(([, r]) => r[0] === outFilter);
+    rows.sort((a, b) => a[2] - b[2]);                          // each house's own ranking, interleaved
+    m.innerHTML = chipRow("flipChips", FLIP_MODES, flipMode)
+      + chipRow("outChips", [["all", "All"], ["empty", "Empty house"], ["high", "Unusually high"], ["low", "Unusually low"]].filter(([k]) => k === "all" || counts[k]), outFilter, counts)
+      + (rows.length ? rows.map(([house, [what, id, now, avg, ratio, perDayThere, units, other, otherLow, seen, listAt]]) => {
+          const [label, cls] = WHAT[what] || [what, ""];
+          const detail = what === "empty"
+            ? `None listed at <b>${esc(house)}</b>, where about <b>${perDay(perDayThere)}</b> sell a day at around ${money(avg)}.`
+              + (other && otherLow ? ` <b>${esc(other)}</b> has it from ${money(otherLow)}.` : "") + (seen ? ` Last listed ${ago(seen)}.` : "")
+            : what === "high"
+            ? `Lowest at <b>${esc(house)}</b> is ${money(now)}, <b>${(ratio / 1000).toFixed(1)}×</b> its usual ${money(avg)} · ${perDay(perDayThere)} sell a day.
+               List yours at about <b>${money(listAt)}</b>; don't buy here now.`
+            : `Lowest at <b>${esc(house)}</b> is ${money(now)}, only <b>${Math.round(ratio / 10)}%</b> of its usual ${money(avg)}:
+               ${units} listed that cheap · ${perDay(perDayThere)} sell a day. A buy chance.`
+              + (other && otherLow ? ` ${esc(other)}: ${money(otherLow)}.` : "");
+          return card(id, `<span class="${cls}">${label}</span>`, detail);
+        }).join("")
+      : `<div class="empty">Nothing unusual right now.<br><br>Outliers are an empty auction house where an item usually sells 100+ a day,
+         or a price 1.5× above or 40% below what it usually sells for.</div>`);
+    m.querySelectorAll("#flipChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.flipMode", b.dataset.k); render(); });
+    m.querySelectorAll("#outChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.outFilter", b.dataset.k); render(); });
+    m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+    return;
+  }
   if (state.tab === "deals" && flipMode === "cons") {
     // every consumable and ammunition flip, both directions, ranked by profit a day: the price gap after the cut
     // times the units a day that sell at the other house. Row: [item, sell at, buy from, buy to, sell for, net each,
@@ -298,19 +350,87 @@ function render() {
         + ((reasons || []).length ? `<details><summary class="sub">Why</summary>${reasons.map(r => `<div class="sub">${esc(r)}</div>`).join("")}</details>` : ""))).join("")
       : `<div class="empty">No flips right now.<br><br>A flip needs 10 hours of prices, and proof from recorded sales that enough sells at the other auction house at the higher price.</div>`);
     m.querySelectorAll("#flipChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.flipMode", b.dataset.k); render(); });
-  } else if (state.tab === "sales") {
-    renderSales();
+  } else if (state.tab === "now") {
+    renderNow();
     return;
-  } else if (state.tab === "mine") {
-    renderMine();
-    return;
-  } else if (state.tab === "sold") {
-    renderSold();
-    return;
-  } else {
-    renderBrowse();
+  } else if (state.tab === "market" || state.tab === "me") {
+    // two groups of views, with chips on top: Market = Browse | Sales, Me = Listed | Sold (By item, By day)
+    const modes = state.tab === "market" ? [["browse", "Browse"], ["sales", "Sales"]] : [["listed", "Listed"], ["sold", "Sold"]];
+    const key = state.tab === "market" ? "pb.marketMode" : "pb.meMode";
+    const mode = modes.some(([k]) => k === store.get(key)) ? store.get(key) : modes[0][0];
+    ({ browse: renderBrowse, sales: renderSales, listed: renderMine, sold: renderSold })[mode]();
+    m.insertAdjacentHTML("afterbegin", chipRow("groupChips", modes, mode).replace('class="chips"', 'class="chips group"'));
+    m.querySelectorAll("#groupChips [data-k]").forEach(b => b.onclick = () => { store.set(key, b.dataset.k); render(); window.scrollTo(0, 0); });
     return;
   }
+  m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+}
+
+// ---------------------------------------------------------------- Now: what to act on, at a glance
+function goTo(tab, key, mode) {
+  if (key) store.set(key, mode);
+  state.tab = tab;
+  $("nav").querySelectorAll("button").forEach(x => x.classList.toggle("on", x.dataset.tab === tab));
+  render(); window.scrollTo(0, 0);
+}
+function renderNow() {
+  const m = $("main"), now = Date.now() / 1000, d = state.data;
+  const head = (title, go) => `<div class="nowhead"><div class="section">${title}</div>${go ? `<button class="seeall" data-go="${go}">See all ›</button>` : ""}</div>`;
+  let html = "";
+  // prices: how old each house's are
+  html += `<div class="kpis">` + Object.entries(d.houses).map(([k, x]) => {
+    const t = state.liveUsed[k] || x.snapshot;
+    return `<div class="kpi"><div class="k">${esc(k)} prices</div><div class="v ${freshness(t)}">${ago(t)}</div></div>`;
+  }).join("");
+  // money: today (from your unlocked history) and since you last looked (from your tracked auctions)
+  const costs = d.costs || {};
+  const soldSince = (d.mine || []).filter(r => r[9] > 0 && r[8] && r[8] > state.prevVisit);
+  const gotSince = soldSince.reduce((t, r) => t + (r[6] || 0) * r[9] * (1 - cutOf(r[2])), 0);
+  const today = salesHist.data && salesHist.data.days[0] && salesHist.data.days[0][0] === new Date().toLocaleDateString("sv") ? salesHist.data.days[0] : null;
+  html += today ? `<div class="kpi"><div class="k">Profit today</div><div class="v ${today[3] < 0 ? "bad" : "good"}">${signed(today[3])}</div></div>`
+               : `<div class="kpi"><div class="k">Sold since last look</div><div class="v">${soldSince.length ? money(gotSince) : "–"}</div></div>`;
+  html += `</div>`;
+  if (soldSince.length) {
+    html += head(`Sold since you last looked · ${money(gotSince)}`, "me:sold") + soldSince.slice(0, 3).map(r => {
+      const got = (r[6] || 0) * r[9] * (1 - cutOf(r[2])), cost = costs[r[1]] != null ? costs[r[1]] * r[9] : null;
+      return card(r[1], cost != null ? `<span class="${got - cost < 0 ? "bad" : "good"}">${signed(got - cost)}</span>` : money(got),
+        `${esc(r[2])} · ${r[9]} sold at ${money(r[6] || 0)} each · ${ago(r[8])}`);
+    }).join("");
+  }
+  // your auctions that need you: relist advice, and ones that came back in the last day
+  const act = (d.mine || []).filter(r => r[12] || (r[5] === "expired" && r[8] && now - r[8] < 86400));
+  if (act.length) {
+    html += head(`Your auctions need you · ${act.length}`, "me:listed") + act.slice(0, 3).map(r => card(r[1],
+      r[12] ? `<span class="bad">Relist</span>` : `<span class="bad">Expired</span>`,
+      r[12] ? `${esc(r[2])} · ${r[10]} cheaper than yours, ~${perDay(r[11])} sell a day · relist at <b>${money(r[12])}</b>`
+            : `${esc(r[2])} · ${r[3]} came back by mail ${ago(r[8])}`)).join("");
+  }
+  // the best trades right now, from every list
+  const flips = Object.entries(d.deals || {}).flatMap(([buyAt, rows]) => rows.filter(r => r[8]).map(r => ({ id: r[0], buyAt, sellAt: r[8], buy: r[1], sell: r[2], units: r[3], profit: r[4], perDay: r[9] })))
+    .concat(Object.entries(d.consumables || {}).flatMap(([buyAt, rows]) => rows.map(r => ({ id: r[0], buyAt, sellAt: r[1], buy: r[2], sell: r[4], units: r[8], profit: r[9], perDay: r[7] }))));
+  const seen = new Set();
+  const best = flips.sort((a, b) => b.profit - a.profit).filter(f => !seen.has(f.id + f.buyAt) && seen.add(f.id + f.buyAt)).slice(0, 4);
+  html += head("Best flips now", "deals:all") + (best.length ? best.map(f => card(f.id, `<span class="good">+${money(f.profit)}</span>`,
+    `Buy ${f.units} at <b>${esc(f.buyAt)}</b> ${money(f.buy)} → sell at <b>${esc(f.sellAt)}</b> ${money(f.sell)} · ${perDay(f.perDay)} sell a day there`)).join("")
+    : `<div class="empty">No flips right now.</div>`);
+  // outliers
+  const out = Object.entries(d.outliers || {}).flatMap(([house, rows]) => rows.slice(0, 3).map(r => [house, r])).slice(0, 4);
+  if (out.length) {
+    const word = { empty: ["Empty", "g"], high: ["High", "bad"], low: ["Low", "good"] };
+    html += head("Outliers", "deals:out") + out.map(([house, r]) => card(r[1], `<span class="${(word[r[0]] || [])[1] || ""}">${(word[r[0]] || [r[0]])[0]}</span>`,
+      r[0] === "empty" ? `None listed at <b>${esc(house)}</b> · ~${perDay(r[5])} sell a day at ${money(r[3])}` + (r[7] && r[8] ? ` · ${esc(r[7])} has it from ${money(r[8])}` : "")
+      : r[0] === "high" ? `<b>${esc(house)}</b>: ${money(r[2])}, ${(r[4] / 1000).toFixed(1)}× usual ${money(r[3])} · list at ${money(r[10])}`
+      : `<b>${esc(house)}</b>: ${money(r[2])}, ${Math.round(r[4] / 10)}% of usual ${money(r[3])} · a buy chance`)).join("");
+  }
+  if (!salesHist.data && state.live && state.live.personal) {
+    html += `<div class="empty" style="padding:18px 10px">Your sales history is in <b>Me › Sold</b>: unlock it there once to see today's profit here.</div>`;
+  }
+  m.innerHTML = html;
+  m.querySelectorAll("[data-go]").forEach(b => b.onclick = () => {
+    const [tab, mode] = b.dataset.go.split(":");
+    if (tab === "me") goTo("me", "pb.meMode", mode);
+    else goTo("deals", "pb.flipMode", mode);
+  });
   m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
 }
 
@@ -398,9 +518,9 @@ function renderBrowse() {
 
   $("q").oninput = e => { state.query = e.target.value; state.shown = 100; drawBrowse(); };
   m.querySelectorAll("[data-type]").forEach(b => b.onclick = () => {
-    filter.type = b.dataset.type; filter.sub = ""; filter.slot = ""; saveFilter(); state.shown = 100; renderBrowse();
+    filter.type = b.dataset.type; filter.sub = ""; filter.slot = ""; saveFilter(); state.shown = 100; render();
   });
-  m.querySelectorAll("[data-sub]").forEach(b => b.onclick = () => { filter.sub = b.dataset.sub; saveFilter(); state.shown = 100; renderBrowse(); });
+  m.querySelectorAll("[data-sub]").forEach(b => b.onclick = () => { filter.sub = b.dataset.sub; saveFilter(); state.shown = 100; render(); });
   for (const k of ["slot", "rarity", "sort", "min", "max"]) {
     const el = $(k);
     if (el) el[k === "min" || k === "max" ? "oninput" : "onchange"] = () => { filter[k] = el.value; saveFilter(); state.shown = 100; drawBrowse(); };
@@ -442,7 +562,7 @@ function drawBrowse() {
     + (narrowed ? `<button class="linkish" id="reset">Clear filters</button>` : "");
   const reset = $("reset");
   if (reset) reset.onclick = () => {
-    Object.assign(filter, DEFAULT_FILTER, { sort: filter.sort }); state.query = ""; saveFilter(); state.shown = 100; renderBrowse();
+    Object.assign(filter, DEFAULT_FILTER, { sort: filter.sort }); state.query = ""; saveFilter(); state.shown = 100; render();
   };
   const shown = rows.slice(0, state.shown);
   $("results").innerHTML = shown.length ? shown.map(([id, r]) => {
@@ -468,7 +588,7 @@ const MINE_FILTERS = [["all", "All"], ["listed", "Listed"], ["relist", "Relist"]
 const mineKind = r => r[12] ? "relist" : r[5];
 const cutOf = kind => kind === "Blackwater" ? 0.15 : 0.05;
 const signed = c => `${c < 0 ? "-" : "+"}${money(Math.abs(c))}`;
-const FLIP_MODES = [["cons", "Consumables"], ["all", "All flips"]];
+const FLIP_MODES = [["cons", "Consumables"], ["all", "All flips"], ["out", "Outliers"]];
 function chipRow(id, list, current, counts) {
   return `<div class="chips" id="${id}">` + list.map(([k, label]) =>
     `<button class="pill ${k === current ? "on" : ""}" data-k="${k}">${label}${counts && counts[k] != null ? ` ${counts[k]}` : ""}</button>`).join("") + `</div>`;
@@ -500,14 +620,141 @@ function renderMine() {
       }).join("")
     : `<div class="empty">${rows.length ? "None of your auctions in this group." : `No auctions of yours up.<br><br>Post something at the
        auction house with play mode running and type /reload: it shows up here, and your phone gets an alert when it sells.`}</div>`);
-  m.querySelectorAll("#mineChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.mineFilter", b.dataset.k); renderMine(); });
+  m.querySelectorAll("#mineChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.mineFilter", b.dataset.k); render(); });
   m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
 }
 
 // Everything of yours that sold (whole auctions, and part-sold stacks), with the profit where the purchase is known
+// ---------------------------------------------------------------- your sales history (sealed by play mode)
+// Play mode seals it with your passphrase (companion: seal()): PBKDF2-SHA256 keys, an HMAC-SHA256 keystream and
+// an HMAC tag. Unsealed here, on your phone only; the passphrase is kept on this phone.
+const b64bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function unseal(box, passphrase) {
+  const te = new TextEncoder(), subtle = crypto.subtle;
+  const salt = b64bytes(box.salt), nonce = b64bytes(box.nonce), data = b64bytes(box.data), tag = b64bytes(box.tag);
+  const base = await subtle.importKey("raw", te.encode(passphrase), "PBKDF2", false, ["deriveBits"]);
+  const bits = new Uint8Array(await subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: box.rounds }, base, 512));
+  const hmacKey = raw => subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const encKey = await hmacKey(bits.slice(0, 32)), macKey = await hmacKey(bits.slice(32));
+  const signed = new Uint8Array(salt.length + nonce.length + data.length);
+  signed.set(salt); signed.set(nonce, salt.length); signed.set(data, salt.length + nonce.length);
+  const check = new Uint8Array(await subtle.sign("HMAC", macKey, signed));
+  if (check.length !== tag.length || check.some((b, i) => b !== tag[i])) throw new Error("wrong passphrase");
+  const blocks = [];
+  for (let i = 0; i * 32 < data.length; i++) {
+    const msg = new Uint8Array(nonce.length + 4);
+    msg.set(nonce); new DataView(msg.buffer).setUint32(nonce.length, i);
+    blocks.push(subtle.sign("HMAC", encKey, msg));
+  }
+  const stream = await Promise.all(blocks);
+  const out = data.map((b, i) => b ^ new Uint8Array(stream[i >> 5])[i & 31]);
+  return JSON.parse(new TextDecoder().decode(out));
+}
+const salesHist = { box: null, data: null, error: null, busy: false };
+async function openHistory(passphrase) {
+  const box = state.live && state.live.personal;
+  if (!box) return;
+  if (salesHist.box === box.tag && salesHist.data) return;
+  salesHist.busy = true; salesHist.error = null;
+  try {
+    salesHist.data = await unseal(box, passphrase);
+    salesHist.box = box.tag;
+    store.set("pb.passphrase", passphrase);
+  } catch (e) {
+    salesHist.data = null;
+    salesHist.error = "That passphrase didn't open it. It's the one after passphrase = in config.ini on your PC.";
+  }
+  salesHist.busy = false;
+  if (state.tab === "me") render();
+}
+
+// Item row: [item, name, bought, spent, sold, received, profit, held, heldCost, expired, days to sell]
+// Day row: [day, spent, received, profit, sales, buys, expired, running total]
+function historyLocked(m) {
+  const box = state.live && state.live.personal;
+  if (!box) {
+    m.insertAdjacentHTML("beforeend", `<div class="empty">Your sales history hasn't been sent yet.<br><br>
+      On your PC, set <b>passphrase =</b> under [cloud] in companion\\config.ini, and keep play mode running:
+      it sends your history, sealed with that passphrase, after your next /reload.</div>`);
+    return true;
+  }
+  if (salesHist.data && salesHist.box === box.tag) return false;
+  const saved = store.get("pb.passphrase");
+  if (saved && !salesHist.error && !salesHist.busy) { openHistory(saved); }
+  if (salesHist.busy || (saved && !salesHist.error)) {
+    m.insertAdjacentHTML("beforeend", `<div class="empty">Unlocking your sales history…</div>`);
+    return true;
+  }
+  m.insertAdjacentHTML("beforeend", `<div class="card" style="cursor:default"><div class="name">Your sales history is sealed</div>
+    <div class="sub">It's public on the site, so play mode sealed it with your passphrase. Type it once: it's kept on this phone only.</div>
+    <input type="password" id="pass" placeholder="Passphrase from config.ini" autocomplete="current-password"
+      style="width:100%;margin:10px 0;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-size:16px">
+    <button class="pill on" id="unlock">Unlock</button>
+    ${salesHist.error ? `<div class="sub bad" style="margin-top:8px">${esc(salesHist.error)}</div>` : ""}</div>`);
+  const go = () => openHistory($("pass").value);
+  $("unlock").onclick = go;
+  $("pass").onkeydown = e => { if (e.key === "Enter") go(); };
+  return true;
+}
+
+function profitChart(days) {
+  const last = days.slice(0, 30).reverse();                   // oldest first, up to 30 days
+  if (last.length < 2) return "";
+  const w = 340, h = 110, top = 8, bottom = 18, max = Math.max(1, ...last.map(d => Math.abs(d[3])));
+  const zero = top + (h - top - bottom) / 2, scale = (h - top - bottom) / 2 / max, bw = (w - 8) / last.length;
+  const bars = last.map((d, i) => {
+    const v = d[3] * scale, y = v >= 0 ? zero - v : zero;
+    return `<rect x="${4 + i * bw + 1}" y="${y.toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="${Math.max(1, Math.abs(v)).toFixed(1)}"
+      fill="var(--${d[3] >= 0 ? "good" : "bad"})"><title>${d[0]}: ${(d[3] / 10000).toFixed(2)}g</title></rect>`;
+  }).join("");
+  return `<div class="chart"><svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto">
+    <line x1="4" x2="${w - 4}" y1="${zero}" y2="${zero}" stroke="var(--line)"/>${bars}</svg>
+    <div class="line sub" style="display:flex;justify-content:space-between"><span>${esc(last[0][0])}</span><span>profit per day</span><span>${esc(last.at(-1)[0])}</span></div></div>`;
+}
+
+function renderHistoryItems(m) {
+  const rows = salesHist.data.items;
+  const total = rows.reduce((t, r) => ({ profit: t.profit + r[6], cost: t.cost + (r[2] ? r[3] / r[2] * Math.min(r[4], r[2]) : 0) }), { profit: 0, cost: 0 });
+  const houses = state.data.houses || {}, mine = houses.Horde || Object.values(houses)[0] || { items: {} };
+  m.insertAdjacentHTML("beforeend", `<div class="section">${rows.length} items · profit <span class="${total.profit < 0 ? "bad" : "good"}">${signed(total.profit)}</span>`
+    + (total.cost ? ` · return ${Math.round(total.profit / total.cost * 100)}%` : "") + `</div>`
+    + rows.map(([id, name, bought, spent, sold, received, profit, held, heldCost, expired, days]) => {
+      const now = id && mine.items[id] ? mine.items[id][0] : null;
+      const cost = bought ? spent / bought * Math.min(sold, bought) : 0;
+      return `<div class="card" ${id ? `data-id="${id}"` : ""}><div class="line"><div class="name ${id ? qClass(id) : ""}">${esc((id && state.data.names[id]) || name || "Item")}</div>
+        <div class="big"><span class="${profit < 0 ? "bad" : "good"}">${signed(profit)}</span></div></div>
+        <div class="sub">${bought ? `Bought ${bought} at ${money(spent / bought)}` : "Farmed or crafted"} · ${sold ? `sold ${sold} at ${money(received / sold)} after the cut` : "none sold yet"}`
+        + (cost ? ` · return ${Math.round(profit / cost * 100)}%` : "")
+        + (days != null ? ` · ${days.toFixed(1)} days to sell` : "") + (expired ? ` · ${expired} came back` : "")
+        + (held ? `<br>${held} unsold, cost ${money(heldCost)}${now ? `, worth ${money(now * held)} at today's lowest` : ""}` : "") + `</div></div>`;
+    }).join(""));
+}
+
+function renderHistoryDays(m) {
+  const days = salesHist.data.days;
+  const week = days.filter(d => d[0] >= new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10))
+    .reduce((t, d) => ({ spent: t.spent + d[1], received: t.received + d[2], profit: t.profit + d[3] }), { spent: 0, received: 0, profit: 0 });
+  const label = k => new Date(k + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  m.insertAdjacentHTML("beforeend", `<div class="section">Last 7 days · spent ${money(week.spent)} · received ${money(week.received)} · profit
+      <span class="${week.profit < 0 ? "bad" : "good"}">${signed(week.profit)}</span></div>` + profitChart(days)
+    + days.map(([k, spent, received, profit, sales, buys, expired, running]) => `<div class="card" style="cursor:default">
+      <div class="line"><div class="name">${esc(label(k))}</div><div class="big"><span class="${profit < 0 ? "bad" : profit > 0 ? "good" : "sub"}">${profit ? signed(profit) : "–"}</span></div></div>
+      <div class="sub">Spent ${money(spent)} · received ${money(received)} · ${sales} sale${sales === 1 ? "" : "s"} · ${buys} purchase${buys === 1 ? "" : "s"}`
+      + (expired ? ` · ${expired} came back` : "") + `<br>Running total ${signed(running)}</div></div>`).join(""));
+}
+
+const SOLD_MODES = [["recent", "Recent sales"], ["items", "By item"], ["days", "By day"]];
 const SOLD_FILTERS = [["all", "All"], ["day", "Last 24 h"], ["week", "Last 7 days"]];
 function renderSold() {
   const m = $("main");
+  const mode = store.get("pb.soldMode") || "recent";
+  if (mode !== "recent") {
+    m.innerHTML = chipRow("soldModes", SOLD_MODES, mode);
+    if (!historyLocked(m)) (mode === "items" ? renderHistoryItems : renderHistoryDays)(m);
+    m.querySelectorAll("#soldModes [data-k]").forEach(b => b.onclick = () => { store.set("pb.soldMode", b.dataset.k); render(); });
+    m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+    return;
+  }
   const costs = state.data.costs || {};
   const now = Date.now() / 1000;
   const filter = store.get("pb.soldFilter") || "all";
@@ -522,7 +769,7 @@ function renderSold() {
     .sort((a, b) => (b.when || now) - (a.when || now));
   const total = sales.reduce((t, x) => ({ got: t.got + x.got, profit: t.profit + (x.profit || 0), known: t.known + (x.profit != null ? 1 : 0) }),
                              { got: 0, profit: 0, known: 0 });
-  m.innerHTML = chipRow("soldChips", SOLD_FILTERS, filter)
+  m.innerHTML = chipRow("soldModes", SOLD_MODES, mode) + chipRow("soldChips", SOLD_FILTERS, filter)
     + (sales.length ? `<div class="section">${sales.length} sale${sales.length === 1 ? "" : "s"} · received ${money(total.got)} after the cut`
         + (total.known ? ` · profit <span class="${total.profit < 0 ? "bad" : "good"}">${signed(total.profit)}</span>` : "")
         + (total.known < sales.length ? ` <span class="sub">(profit only where the purchase is recorded)</span>` : "") + `</div>`
@@ -533,7 +780,8 @@ function renderSold() {
           + (x.when ? ` · ${ago(x.when)}` : " · still selling"))).join("")
     : `<div class="empty">${filter === "all" ? "Nothing of yours has sold yet." : "Nothing sold in this period."}<br><br>
        Sales show up here about an hour after they happen, when Blizzard publishes the next snapshot.</div>`);
-  m.querySelectorAll("#soldChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.soldFilter", b.dataset.k); renderSold(); });
+  m.querySelectorAll("#soldChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.soldFilter", b.dataset.k); render(); });
+  m.querySelectorAll("#soldModes [data-k]").forEach(b => b.onclick = () => { store.set("pb.soldMode", b.dataset.k); render(); });
   m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
 }
 
@@ -547,33 +795,54 @@ function spark(points) {
     <div class="line sub" style="display:flex;justify-content:space-between"><span>${points.length} days ago</span><span>high ${money(hi)} · low ${money(lo)}</span><span>today</span></div>`;
 }
 
+// Item row: [lowest, market, listed, avg14, avg3, sold a day, sell day, buy day, spark, sold last hour, its value,
+//   timing, avg sale 24 h, avg sale 7 days, last sale, last sale time]
+function compareHouses(id) {
+  const kinds = Object.keys(state.data.houses);
+  const rows = kinds.map(k => state.data.houses[k].items[id] || null);
+  const cell = (r, f) => r ? f(r) : `<span class="sub">none</span>`;
+  const line = (label, f) => `<tr><td>${label}</td>${rows.map(r => `<td>${cell(r, f)}</td>`).join("")}</tr>`;
+  return `<table class="vs"><tr><th></th>${kinds.map(k => `<th>${esc(k)}</th>`).join("")}</tr>
+    ${line("Lowest now", r => money(r[0]))}
+    ${line("Listed", r => r[2].toLocaleString())}
+    ${line("Avg sale, 24 h", r => r[12] ? money(r[12]) : "–")}
+    ${line("Avg sale, 7 days", r => r[13] ? money(r[13]) : "–")}
+    ${line("Last sale", r => r[14] ? `${money(r[14])}<div class="sub">${ago(r[15])}</div>` : "–")}
+    ${line("Sold a day", r => r[5] ? perDay(r[5]) : "–")}
+    ${line("Sold last hour", r => lastHour(r))}
+  </table>`;
+}
+
+function both_sparks(id) {
+  const kinds = Object.keys(state.data.houses);
+  const series = kinds.map(k => (state.data.houses[k].items[id] || [])[8] || []).filter(p => p.length > 1);
+  if (series.length < 2) return null;
+  const all = series.flat(), lo = Math.min(...all), hi = Math.max(...all), span = hi - lo || 1, w = 320, h = 110, pad = 8;
+  const colors = ["var(--gold)", "var(--good)"];
+  const path = (pts, i) => `<path d="${pts.map((v, j) => `${j ? "L" : "M"}${(pad + j * (w - 2 * pad) / (pts.length - 1)).toFixed(1)} ${(h - pad - (v - lo) / span * (h - 2 * pad)).toFixed(1)}`).join("")}" fill="none" stroke="${colors[i]}" stroke-width="2"/>`;
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${series.map(path).join("")}</svg>
+    <div class="legend sub"><span>${kinds.map((k, i) => `<span style="color:${colors[i]};white-space:nowrap">● ${esc(k)}</span>`).join(" &nbsp;")}</span>
+    <span>14 days · high ${money(hi)} · low ${money(lo)}</span></div>`;
+}
+
 function openItem(id) {
-  const r = items()[id]; if (!r) return;
+  const r = items()[id] || Object.values(state.data.houses).map(h => h.items[id]).find(Boolean); if (!r) return;
   const t = trend(r);
-  const other = Object.keys(state.data.houses).filter(k => k !== state.house)
-    .map(k => { const o = state.data.houses[k].items[id]; return o ? `<div class="stat"><div class="k">${esc(k)} market</div><div class="v">${money(o[1])}</div></div>
-      <div class="stat"><div class="k">${esc(k)} sells per day</div><div class="v">${o[5] || "–"}</div></div>
-      <div class="stat"><div class="k">${esc(k)} sold last hour</div><div class="v">${lastHour(o)}</div></div>` : ""; }).join("");
   const info = infoOf(id);
   const about = info ? [RARITY[info[3]] || "", info[2] && info[2] !== "NON_EQUIP" ? label("slot", info[2]) : "",
     label("sub", `${info[0]}.${info[1]}`) || label("class", info[0]), info[5] ? `requires level ${info[5]}` : "",
     info[4] ? `item level ${info[4]}` : ""].filter(Boolean).join(" · ") : "";
   $("sheet").innerHTML = `<div class="grab"></div><h2 class="${qClass(id)}">${esc(nameOf(id))}</h2><div class="sub">${esc(state.house)} auction house · item ${id}</div>
     ${about ? `<div class="sub">${esc(about)}</div>` : ""}
+    ${compareHouses(id)}
     <div class="grid">
-      <div class="stat"><div class="k">Market now</div><div class="v">${money(r[1])}</div></div>
-      <div class="stat"><div class="k">Lowest listed</div><div class="v">${money(r[0])}</div></div>
+      <div class="stat"><div class="k">Market now (${esc(state.house)})</div><div class="v">${money(r[1])}</div></div>
       <div class="stat"><div class="k">14-day average</div><div class="v">${money(r[3])}</div></div>
       <div class="stat"><div class="k">Trend (3 vs 14 days)</div><div class="v ${t > 0 ? "good" : t < 0 ? "bad" : ""}">${t == null ? "–" : pct(t)}</div></div>
-      <div class="stat"><div class="k">Listed</div><div class="v">${r[2].toLocaleString()}</div></div>
-      <div class="stat"><div class="k">Sells per day (est.)</div><div class="v">${r[5] || "–"}</div></div>
-      <div class="stat"><div class="k">Sold last hour</div><div class="v">${lastHour(r)}</div></div>
-      <div class="stat"><div class="k">Best day to sell</div><div class="v">${r[6] || "needs 14 days"}</div></div>
-      <div class="stat"><div class="k">Best day to buy</div><div class="v">${r[7] || "needs 14 days"}</div></div>
-      ${other}
+      <div class="stat"><div class="k">Best day to sell / buy</div><div class="v">${r[6] ? `${r[6]} / ${r[7]}` : "needs 14 days"}</div></div>
     </div>
     ${Object.keys(state.data.houses).flatMap(k => [soldOutText(id, k), timingText(id, k)]).filter(Boolean).map(x => `<div class="line">${x}</div>`).join("")}
-    <div class="chart">${spark(r[8])}</div>
+    <div class="chart">${both_sparks(id) || spark(r[8])}</div>
     <a class="btn" href="https://www.wowhead.com/forever/item=${id}" target="_blank" rel="noopener">Open on Wowhead</a>`;
   $("sheet").classList.add("open"); $("sheetBg").style.display = "block";
 }

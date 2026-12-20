@@ -66,14 +66,73 @@ local VIEWS = {
     { key = "state",    label = "Status",    width = 85,  align = "LEFT" },
     { key = "reason",   label = "Deal",      width = 75,  align = "LEFT" },
   },
+  -- unusual moments: an empty house, a price far above or below what it usually sells for (the cloud finds them)
+  outliers = {
+    { key = "name",     label = "Item",      width = 160, align = "LEFT" },
+    { key = "what",     label = "What",      width = 95,  align = "LEFT" },
+    { key = "now",      label = "Now",       width = 75,  align = "RIGHT" },
+    { key = "avg",      label = "Usually",   width = 75,  align = "RIGHT" },
+    { key = "ratio",    label = "x",         width = 40,  align = "RIGHT" },
+    { key = "perDay",   label = "Sold/day",  width = 60,  align = "RIGHT" },
+    { key = "listAt",   label = "List at",   width = 75,  align = "RIGHT" },
+    { key = "otherLow", label = "Other house", width = 75, align = "RIGHT" },
+  },
+  -- your sales history: one row per item, and one per day (Trades.lua works them out from trades and mail)
+  items = {
+    { key = "name",     label = "Item",      width = 150, align = "LEFT" },
+    { key = "bought",   label = "Bought",    width = 45,  align = "RIGHT" },
+    { key = "avgBuy",   label = "Avg buy",   width = 70,  align = "RIGHT" },
+    { key = "soldN",    label = "Sold",      width = 45,  align = "RIGHT" },
+    { key = "avgSell",  label = "Avg sell",  width = 70,  align = "RIGHT" },
+    { key = "received", label = "Received",  width = 80,  align = "RIGHT" },
+    { key = "made",     label = "Profit",    width = 80,  align = "RIGHT" },
+    { key = "held",     label = "Held",      width = 45,  align = "RIGHT" },
+    { key = "roi",      label = "Return",    width = 55,  align = "RIGHT" },
+  },
+  history = {
+    { key = "name",     label = "Day",       width = 120, align = "LEFT" },
+    { key = "spent",    label = "Spent",     width = 85,  align = "RIGHT" },
+    { key = "received", label = "Received",  width = 85,  align = "RIGHT" },
+    { key = "made",     label = "Profit",    width = 85,  align = "RIGHT" },
+    { key = "salesN",   label = "Sales",     width = 50,  align = "RIGHT" },
+    { key = "buys",     label = "Buys",      width = 45,  align = "RIGHT" },
+    { key = "expired",  label = "Expired",   width = 55,  align = "RIGHT" },
+    { key = "running",  label = "Running total", width = 95, align = "RIGHT" },
+  },
 }
-local VIEW_ORDER = { { "consumables", "Consumables" }, { "deals", "Deals" }, { "weekend", "Weekend" },
-                     { "floors", "Floors" }, { "trades", "My trades" } }
-local VIEW_WIDTH = { consumables = 90, trades = 80 }
+local VIEW_ORDER = { { "consumables", "Consumables" }, { "deals", "Deals" }, { "outliers", "Outliers" },
+                     { "weekend", "Weekend" }, { "floors", "Floors" }, { "trades", "My trades" } }
+-- the three ways to look at your trades, switched with small buttons at the top while one of them is open
+local TRADE_VIEWS = { { "trades", "Each trade" }, { "items", "By item" }, { "history", "By day" } }
+local IS_TRADE_VIEW = { trades = true, items = true, history = true }
+local ALL_VIEWS = {}                                 -- every view, for the rows' cells
+for _, v in ipairs(VIEW_ORDER) do ALL_VIEWS[#ALL_VIEWS + 1] = v end
+ALL_VIEWS[#ALL_VIEWS + 1] = { "items" }
+ALL_VIEWS[#ALL_VIEWS + 1] = { "history" }
+local VIEW_WIDTH = { consumables = 86, deals = 52, outliers = 64, weekend = 64, floors = 52, trades = 72 }
 local DEFAULT_SORT = { deals = { "rank", false }, weekend = { "change", true }, floors = { "clearDays", false },
-                       trades = { "t", true }, consumables = { "dayProfit", true } }
+                       trades = { "t", true }, consumables = { "dayProfit", true },
+                       items = { "made", true }, history = { "key", true }, outliers = { "rank", false } }
 
 local HEADER_HELP = {
+  what     = "Empty: none listed here, though it usually sells 100+ a day. High: the lowest is 1.5x or more what it "
+          .. "usually sells for. Low: the lowest is 60% or less of it.",
+  now      = "The lowest listed now (for an empty house: when it was last seen).",
+  avg      = "What it usually sells for here: the average price of the units that really sold in the last 7 days.",
+  ratio    = "The lowest now against what it usually sells for.",
+  listAt   = "Empty or high: a price to list yours at (just under the lowest, no more than twice the usual).",
+  otherLow = "The lowest at the other auction house: where to buy it for an empty house.",
+  avgBuy   = "What you paid for one, on average, over all your purchases of it.",
+  avgSell  = "What you received for one after the auction house cut, on average, from your \"Auction successful\" mail.",
+  received = "Gold received from sales after the auction house cut (from your mail).",
+  made     = "Profit: received, less what the units that sold cost you. Things you never bought (farmed, crafted) count in full.",
+  held     = "Units you bought that haven't sold yet.",
+  roi      = "Return: profit as a share of what the sold units cost you.",
+  spent    = "Gold spent buying at the auction house that day.",
+  salesN   = "\"Auction successful\" mails that day.",
+  buys     = "Purchases that day.",
+  expired  = "Your auctions that came back unsold (expired or cancelled) that day.",
+  running  = "Profit of that day and every day before it.",
   low    = "The cheapest listing to buy. For a craft: what the materials for one cost.",
   usual  = "What to sell it for. Click a row to see how it was worked out.",
   units  = "How many to buy (or craft): never more than about 2 days of sales.",
@@ -217,6 +276,53 @@ local function loadTrades()
   return false
 end
 
+-- Outliers at this house, strongest first (the cloud works them out each hour)
+local WHAT = { empty = "Empty here", high = "Unusually high", low = "Unusually low" }
+local function loadOutliers()
+  wipe(deals)
+  local data = official()
+  local list = data and type(data.outliers) == "table" and data.outliers[kind] or {}
+  local missing = false
+  for i, o in ipairs(list) do
+    -- o = { "empty"/"high"/"low", item, now, usual, ratio per mille, sold a day, units, other house, its lowest,
+    --   last seen, list at }
+    local name, quality, icon = itemInfo(o[2])
+    if not name then missing = true end
+    deals[#deals + 1] = {
+      rank = i, id = o[2], name = name or ("item " .. o[2]), named = name ~= nil, quality = quality, icon = icon,
+      kindOf = o[1], what = WHAT[o[1]] or o[1], now = o[3], avg = o[4], ratio = (o[5] or 0) / 1000, perDay = o[6] or 0,
+      units = o[7] or 0, other = o[8], otherLow = o[9], seen = o[10], listAt = o[11],
+    }
+  end
+  return missing
+end
+
+-- Your sales history by item: what you bought and sold of each, and the gold it made you
+local function loadItems()
+  wipe(deals)
+  for i, r in ipairs(ns.TradeItems()) do
+    local name, quality, icon = r.item and itemInfo(r.item, r.name)
+    deals[#deals + 1] = {
+      rank = i, id = r.item, name = name or r.name or ("item " .. tostring(r.item)), named = name ~= nil or not r.item,
+      quality = quality, icon = icon, bought = r.bought, avgBuy = r.avgBuy, soldN = r.sold, avgSell = r.avgSell,
+      received = r.received, made = r.profit, held = r.held, roi = r.roi, itemRow = r,
+    }
+  end
+  return false
+end
+
+-- Your sales history by day, newest first
+local function loadHistory()
+  wipe(deals)
+  for i, d in ipairs(ns.TradeDays()) do
+    deals[#deals + 1] = {
+      rank = i, name = d.label, named = true, key = d.key, spent = d.spent, received = d.received, made = d.profit,
+      salesN = d.sales, buys = d.buys, expired = d.expired, running = d.running, dayRow = d,
+    }
+  end
+  return false
+end
+
 -- The deals are from the last hourly data the companion wrote, which can be an hour old or more. Where your
 -- own scan or search of an item is newer, the deal is checked against it: the price to buy here, and for a
 -- flip the price at the house to sell at. A deal that no longer makes money is marked "Gone" and sinks.
@@ -277,6 +383,9 @@ local function scanFlips(here, books, official)
         local avg = o.sale24 or o.sale7d
         perDay = (avg and avg >= resale * 0.98) and o.soldPerDay * 0.5 or 0
       end
+      -- consumables (and ammunition) selling under 150 a day there, all prices, aren't worth trading
+      local itemClass = C_Item and C_Item.GetItemInfoInstant and select(6, C_Item.GetItemInfoInstant(id))
+      if (itemClass == 0 or itemClass == 6) and (o.soldPerDay or 0) < 150 then perDay = 0 end
       if perDay >= 1 then
         local net = resale * (1 - cut)
         -- listings already there at or under that price sell first, so yours must clear within MAX_DAYS
@@ -358,6 +467,9 @@ local function loadDeals()
   if view == "weekend" then return loadWeekend() end
   if view == "floors" then return loadFloors() end
   if view == "trades" then return loadTrades() end
+  if view == "items" then return loadItems() end
+  if view == "outliers" then return loadOutliers() end
+  if view == "history" then return loadHistory() end
   wipe(deals)
   local data = official()
   local list = data and type(data.deals) == "table" and data.deals[kind] or {}
@@ -599,6 +711,64 @@ local function fillTradeRow(row, d)
   cells.reason:SetText(d.reason)
 end
 
+local function signedMoney(fs, m)
+  m = m or 0
+  fs:SetText((m < 0 and "-" or "") .. ns.Money(math.abs(m)))
+  if m > 0 then fs:SetTextColor(0.3, 1, 0.3) elseif m < 0 then fs:SetTextColor(1, 0.45, 0.35) else fs:SetTextColor(0.6, 0.6, 0.6) end
+end
+
+local function fillOutlierRow(row, d)
+  local cells = row.cells.outliers
+  cells.what:SetText(d.what)
+  if d.kindOf == "low" then cells.what:SetTextColor(0.3, 1, 0.3)
+  elseif d.kindOf == "empty" then cells.what:SetTextColor(1, 0.82, 0) else cells.what:SetTextColor(1, 0.55, 0.45) end
+  cells.now:SetText(d.kindOf == "empty" and "none" or ns.Money(d.now or 0))
+  cells.avg:SetText(ns.Money(d.avg or 0))
+  cells.ratio:SetText(d.kindOf == "empty" and "-" or string.format("%.1f", d.ratio))
+  cells.perDay:SetText(perDayText(d.perDay))
+  cells.listAt:SetText(d.listAt and ns.Money(d.listAt) or "-")
+  cells.otherLow:SetText(d.otherLow and ns.Money(d.otherLow) or "-")
+end
+
+local function fillItemRow(row, d)
+  local cells = row.cells.items
+  cells.bought:SetText(d.bought > 0 and tostring(d.bought) or "-")
+  cells.avgBuy:SetText(d.avgBuy and ns.Money(math.floor(d.avgBuy + 0.5)) or "-")
+  cells.soldN:SetText(tostring(d.soldN))
+  cells.avgSell:SetText(d.avgSell and ns.Money(math.floor(d.avgSell + 0.5)) or "-")
+  cells.received:SetText(ns.Money(d.received))
+  signedMoney(cells.made, d.made)
+  cells.held:SetText(d.held > 0 and tostring(d.held) or "-")
+  cells.roi:SetText(d.roi and string.format("%+d%%", math.floor(d.roi * 100 + 0.5)) or "-")
+end
+
+local function fillHistoryRow(row, d)
+  local cells = row.cells.history
+  cells.spent:SetText(d.spent > 0 and ns.Money(d.spent) or "-")
+  cells.received:SetText(d.received > 0 and ns.Money(d.received) or "-")
+  signedMoney(cells.made, d.made)
+  cells.salesN:SetText(tostring(d.salesN))
+  cells.buys:SetText(tostring(d.buys))
+  cells.expired:SetText(d.expired > 0 and tostring(d.expired) or "-")
+  signedMoney(cells.running, d.running)
+end
+
+-- The summary line under the item and day views
+local function historyTotals()
+  local s = ns.TradeSummary()
+  local week = ns.TradePeriod(ns.now() - 6 * ns.DAY)
+  local parts = { string.format("Profit %s%s", s.profit < 0 and "-" or "+", ns.Money(math.abs(s.profit))) }
+  if s.roi then parts[#parts + 1] = string.format("return %+d%%", math.floor(s.roi * 100 + 0.5)) end
+  parts[#parts + 1] = string.format("last 7 days %s%s", week.profit < 0 and "-" or "+", ns.Money(math.abs(week.profit)))
+  if s.days then parts[#parts + 1] = string.format("%.1f days to sell", s.days) end
+  parts[#parts + 1] = string.format("%d sold, %d came back", s.soldUnits, s.expired)
+  if s.held > 0 then
+    parts[#parts + 1] = string.format("%d unsold: cost %s%s", s.held, ns.Money(math.floor(s.heldCost + 0.5)),
+      s.heldValue > 0 and (", worth " .. ns.Money(s.heldValue)) or "")
+  end
+  return table.concat(parts, "  ·  ")
+end
+
 -- Short header for My trades; the money totals go on their own line at the bottom, where the
 -- house buttons can't cover them
 local function tradesStatus()
@@ -653,6 +823,9 @@ local function update()
     if d and view == "weekend" then fillWeekendRow(row, d) end
     if d and view == "floors" then fillFloorRow(row, d) end
     if d and view == "trades" then fillTradeRow(row, d) end
+    if d and view == "items" then fillItemRow(row, d) end
+    if d and view == "outliers" then fillOutlierRow(row, d) end
+    if d and view == "history" then fillHistoryRow(row, d) end
     if d and view == "consumables" then fillConsumableRow(row, d) end
     if d and view == "deals" then
       row.cells.low:SetText(ns.Money(d.low))
@@ -679,6 +852,18 @@ local function update()
       age) or "No price data loaded")
     panel.empty:SetText(n > 0 and "" or "No consumable flips from this auction house right now.\n"
       .. "Try the other house with the buttons on the right, or start play mode and /reload.")
+  elseif view == "outliers" then
+    panel.status:SetText(house and string.format("%s - %d outlier%s - %s", kind, n, n == 1 and "" or "s", age)
+      or "No price data loaded")
+    panel.empty:SetText(n > 0 and "" or "Nothing unusual at this auction house right now.\n"
+      .. "Outliers: none listed where it usually sells 100+ a day, or a price far above or below the usual.")
+  elseif view == "items" or view == "history" then
+    local s = ns.TradeSummary()
+    panel.status:SetText(view == "items" and string.format("%d item%s", n, n == 1 and "" or "s")
+      or string.format("%d day%s", n, n == 1 and "" or "s"))
+    panel.totals:SetText(n > 0 and historyTotals() or "")
+    panel.empty:SetText(n > 0 and "" or "No sales or purchases yet.\nPurchases are tracked as you make them; sales come "
+      .. "from your \"Auction successful\" mail,\nso open your mailbox to bring them in.")
   elseif view == "trades" then
     panel.status:SetText(tradesStatus())
     panel.totals:SetText(tradesTotals())
@@ -714,10 +899,25 @@ local function update()
   end
   panel.empty:SetShown(n == 0)
   local hasAuctionator = auctionatorAPI() ~= nil
-  panel.totals:SetShown(view == "trades")
+  panel.totals:SetShown(IS_TRADE_VIEW[view] == true)
+  -- the trade views' switch, with the status after it
+  for v, b in pairs(panel.tradeButtons or {}) do
+    b:SetShown(IS_TRADE_VIEW[view] == true)
+    b:SetEnabled(v ~= view)
+  end
+  panel.status:ClearAllPoints()
+  if IS_TRADE_VIEW[view] and panel.tradeButtons then
+    panel.status:SetPoint("LEFT", panel.tradeButtons.history, "RIGHT", 10, 0)
+  else
+    panel.status:SetPoint("LEFT", panel.lastViewButton, "RIGHT", 10, 0)
+  end
+  -- stop short of the auction house buttons on the right: a long status ends in "..." instead of overlapping
+  panel.status:SetPoint("RIGHT", panel, "RIGHT", -195, 0)
+  panel.status:SetJustifyH("LEFT")
+  if panel.status.SetWordWrap then panel.status:SetWordWrap(false) end
   local age = ns.PricesAge()
   if panel.reload then panel.reload:SetShown(view == "deals" and age ~= nil and age > ns.STALE_AFTER) end
-  if panel.hint then panel.hint:SetShown(view ~= "trades") end   -- the totals line needs the whole width
+  if panel.hint then panel.hint:SetShown(not IS_TRADE_VIEW[view]) end   -- the totals line needs the whole width
   panel.searchAll:SetShown(view == "deals" and n > 0 and hasAuctionator and atAH)
   panel.saveList:SetShown(view == "deals" and n > 0 and hasAuctionator)
   panel.saveList:ClearAllPoints()
@@ -891,6 +1091,66 @@ local function showWhy(row)
     end
     whyTip:AddLine(" ")
     for _, l in ipairs(ns.TooltipLines(d.id)) do whyTip:AddDoubleLine(l[1], l[2], 0.7, 0.7, 0.7, 1, 1, 1) end
+  elseif view == "outliers" then
+    if d.kindOf == "empty" then
+      whyTip:AddLine(string.format("None listed here at %s. It usually sells about %s a day at around %s, so whoever "
+        .. "lists first sets the price.", kind, perDayText(d.perDay), ns.Money(d.avg)), 1, 0.82, 0, true)
+      if d.other and d.otherLow then
+        whyTip:AddLine(string.format("%s has it from %s: buy there, bring it here.", d.other, ns.Money(d.otherLow)), 0.9, 0.9, 0.9, true)
+      end
+      if d.seen then whyTip:AddLine("Last seen listed here " .. ns.Ago(d.seen) .. ".", 0.7, 0.7, 0.7, true) end
+    elseif d.kindOf == "high" then
+      whyTip:AddLine(string.format("The lowest here is %s, %.1fx what it usually sells for (%s). Selling yours now "
+        .. "pays: list at about %s. Don't buy it here now.", ns.Money(d.now), d.ratio, ns.Money(d.avg),
+        ns.Money(d.listAt or d.avg)), 1, 0.55, 0.45, true)
+    else
+      whyTip:AddLine(string.format("The lowest here is %s, only %d%% of what it usually sells for (%s): %d listed "
+        .. "that cheap. A buy chance, if it holds.", ns.Money(d.now), math.floor(d.ratio * 100 + 0.5), ns.Money(d.avg),
+        d.units), 0.3, 1, 0.3, true)
+    end
+    whyTip:AddLine(" ")
+    for _, l in ipairs(ns.TooltipLines(d.id)) do whyTip:AddDoubleLine(l[1], l[2], 0.7, 0.7, 0.7, 1, 1, 1) end
+  elseif view == "items" then
+    local r = d.itemRow
+    whyTip:AddLine(string.format("Bought %d for %s%s. Sold %d for %s after the cut%s.", r.bought, ns.Money(r.spent),
+      r.avgBuy and (" (" .. ns.Money(math.floor(r.avgBuy + 0.5)) .. " each)") or "", r.sold, ns.Money(r.received),
+      r.avgSell and (" (" .. ns.Money(math.floor(r.avgSell + 0.5)) .. " each)") or ""), 1, 0.82, 0, true)
+    whyTip:AddLine(string.format("Profit %s%s%s.", r.profit < 0 and "-" or "+", ns.Money(math.abs(r.profit)),
+      r.roi and string.format(", a %+d%% return on what the sold ones cost", math.floor(r.roi * 100 + 0.5)) or
+      (r.bought == 0 and " (never bought: farmed or crafted, so all of it is profit)" or "")), 0.9, 0.9, 0.9, true)
+    if r.days then whyTip:AddLine(string.format("On average %.1f days from buying to the last sale.", r.days), 0.9, 0.9, 0.9, true) end
+    if r.expired > 0 then whyTip:AddLine(string.format("%d came back unsold.", r.expired), 1, 0.5, 0.4, true) end
+    if r.held > 0 then
+      whyTip:AddLine(string.format("%d still unsold, cost %s%s.", r.held, ns.Money(math.floor(r.heldCost + 0.5)),
+        r.heldValue and (", worth about " .. ns.Money(r.heldValue) .. " at today's lowest price") or ""), 0.6, 0.85, 1, true)
+    end
+    if r.item then
+      whyTip:AddLine(" ")
+      for _, l in ipairs(ns.TooltipLines(r.item)) do whyTip:AddDoubleLine(l[1], l[2], 0.7, 0.7, 0.7, 1, 1, 1) end
+    end
+  elseif view == "history" then
+    local day = d.dayRow
+    whyTip:AddLine(string.format("Spent %s on %d purchase%s. Received %s from %d sale%s. Profit %s%s.", ns.Money(day.spent),
+      day.buys, day.buys == 1 and "" or "s", ns.Money(day.received), day.sales, day.sales == 1 and "" or "s",
+      day.profit < 0 and "-" or "+", ns.Money(math.abs(day.profit))), 1, 0.82, 0, true)
+    whyTip:AddLine(" ")
+    for _, e in ipairs(ns.db.sales or {}) do
+      if (e.kind == "sold" or e.kind == "expired" or e.kind == "cancelled") and date("%Y-%m-%d", e.t) == day.key then
+        if e.kind == "sold" then
+          whyTip:AddDoubleLine(string.format("%s  %dx %s", date("%H:%M", e.t), e.qty or 1, e.item or "?"),
+            ns.Money((e.amount or 0) - (e.cut or 0)), 0.9, 0.9, 0.9, 0.3, 1, 0.3)
+        else
+          whyTip:AddDoubleLine(string.format("%s  %dx %s", date("%H:%M", e.t), e.qty or 1, e.item or "?"),
+            e.kind, 0.6, 0.6, 0.6, 1, 0.5, 0.4)
+        end
+      end
+    end
+    for _, t in ipairs(ns.db.trades or {}) do
+      if date("%Y-%m-%d", t.t) == day.key then
+        whyTip:AddDoubleLine(string.format("%s  bought %dx %s", date("%H:%M", t.t), t.qty, t.name or "?"),
+          "-" .. ns.Money(t.cost or 0), 0.9, 0.9, 0.9, 1, 0.6, 0.4)
+      end
+    end
   elseif view == "trades" then
     local t = d.trade
     local when = date and date("%a %d %b %H:%M", t.t) or tostring(t.t)
@@ -949,7 +1209,7 @@ local function createRow(parent, i)
   -- one set of cells per view; the name cell is shared
   row.cells = {}
   local x = 0
-  for _, v in ipairs(VIEW_ORDER) do
+  for _, v in ipairs(ALL_VIEWS) do
     local name = v[1]
     local columns = VIEWS[name]
     row.cells[name] = {}
@@ -1040,6 +1300,21 @@ local function createPanel()
     b:SetScript("OnClick", function() ns.SetDealsView(v[1]) end)
     panel.viewButtons[v[1]] = b
     prevView = b
+  end
+
+  panel.lastViewButton = prevView
+  -- while a trade view is open: each trade / by item / by day
+  panel.tradeButtons = {}
+  local prevTrade = prevView
+  for _, v in ipairs(TRADE_VIEWS) do
+    local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    b:SetSize(v[1] == "trades" and 75 or 60, 20)
+    b:SetPoint("LEFT", prevTrade, "RIGHT", prevTrade == prevView and 12 or 2, 0)
+    b:SetText(v[2])
+    b:SetScript("OnClick", function() ns.SetDealsView(v[1]) end)
+    b:Hide()
+    panel.tradeButtons[v[1]] = b
+    prevTrade = b
   end
 
   panel.status = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
@@ -1178,7 +1453,7 @@ function ns.SetDealsView(name)
       end
     end
   end
-  for v, b in pairs(panel.viewButtons) do b:SetEnabled(v ~= view) end
+  for v, b in pairs(panel.viewButtons) do b:SetEnabled(v ~= view and not (v == "trades" and IS_TRADE_VIEW[view])) end
   if panel.scroll.ScrollBar then pcall(panel.scroll.ScrollBar.SetValue, panel.scroll.ScrollBar, 0) end
   if panel:IsVisible() then refresh() end
 end
@@ -1222,7 +1497,7 @@ local function createWindow()
     title = window:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     title:SetPoint("TOP", window, "TOP", 0, -5)
   end
-  title:SetText(TAB_TITLE)
+  title:SetText(TAB_TITLE .. (ns.VERSION and ns.VERSION ~= "?" and ("  (" .. ns.VERSION .. ")") or ""))
   tinsert(UISpecialFrames, "PatternBrokerDealsWindow")      -- Escape closes it
 
   window:SetScript("OnShow", function(self) attach(self, 6, -26, -6, 4) end)
