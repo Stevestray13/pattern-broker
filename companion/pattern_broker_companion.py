@@ -2434,12 +2434,171 @@ def upload_branch(repo: str, token: str, branch: str, name: str, payload: bytes,
         github(token, "POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
 
 
+# =========================================================================== your sales history, sealed
+# The same figures as the addon's My trades > By item / By day (Trades.lua), from the same saved data (read
+# only): purchases from your trades (plus "Auction won" mail from before trade tracking), sales from your
+# "Auction successful" mail. They go to the phone sealed with your passphrase, since the site is public.
+
+def _saved_table(text: str, name: str):
+    at = text.find(f'["{name}"] = {{')
+    if at < 0:
+        return {}
+    value, _ = lua_table(text, text.index("{", at))
+    return value if isinstance(value, dict) else {}
+
+
+def _id_for_name(name, names: dict):
+    """Item ID for a name from the mail, as the addon's ns.ItemIDForName: random-suffix gear by its base name."""
+    if not isinstance(name, str):
+        return None
+    if name in names:
+        return names[name]
+    base = name
+    while " of " in base:
+        base = base.rsplit(" of ", 1)[0]
+        if base in names:
+            return names[base]
+    return None
+
+
+def read_history(cfg) -> dict:
+    """{items: [[item, name, bought, spent, sold, received, profit, held, heldCost, expired, days]],
+        days: [[day, spent, received, profit, sales, buys, expired, running]] (newest first), generated}."""
+    trades, mail, names = [], [], {}
+    for path in saved_variables(cfg):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            trades += [t for t in _saved_table(text, "trades").values() if isinstance(t, dict)]
+            mail += [e for e in _saved_table(text, "sales").values() if isinstance(e, dict)]
+            names.update({k: v for k, v in _saved_table(text, "names").items() if isinstance(k, str)})
+        except (OSError, ValueError, IndexError):
+            continue
+    first = min((int(t.get("t") or 0) for t in trades if t.get("t")), default=None)
+    buys = [{"t": int(t.get("t") or 0), "item": t.get("item"), "name": t.get("name"), "qty": int(t.get("qty") or 0),
+             "cost": int(t.get("cost") or 0), "trade": t} for t in trades if t.get("qty")]
+    buys += [{"t": int(e.get("t") or 0), "item": e.get("id") or _id_for_name(e.get("item"), names), "name": e.get("item"),
+              "qty": int(e.get("qty") or 1), "cost": int(e.get("amount") or 0)}
+             for e in mail if e.get("kind") == "bought" and (first is None or int(e.get("t") or 0) < first)]
+    sold = [{"t": int(e.get("t") or 0), "item": e.get("id") or _id_for_name(e.get("item"), names), "name": e.get("item"),
+             "qty": int(e.get("qty") or 1), "got": int(e.get("amount") or 0) - int(e.get("cut") or 0)}
+            for e in mail if e.get("kind") == "sold"]
+    key = lambda item, name: item if item else f"name:{name}"
+
+    rows: dict = {}
+    def row(item, name):
+        r = rows.setdefault(key(item, name), {"item": item, "name": name, "bought": 0, "spent": 0, "sold": 0,
+                                              "received": 0, "expired": 0, "held": 0, "heldCost": 0.0, "days": []})
+        r["item"] = r["item"] or item
+        r["name"] = r["name"] or name
+        return r
+    for b in buys:
+        r = row(b["item"], b["name"])
+        r["bought"] += b["qty"]
+        r["spent"] += b["cost"]
+        t = b.get("trade")
+        if t:
+            left = max(0, int(t.get("qty") or 0) - int(t.get("sold") or 0))
+            r["held"] += left
+            r["heldCost"] += (int(t.get("cost") or 0) / int(t["qty"]) * left) if t.get("qty") else 0
+            if t.get("lastSale") and int(t["lastSale"]) >= int(t.get("t") or 0):
+                r["days"].append((int(t["lastSale"]) - int(t["t"])) / DAY)
+    for x in sold:
+        r = row(x["item"], x["name"])
+        r["sold"] += x["qty"]
+        r["received"] += x["got"]
+    for e in mail:
+        if e.get("kind") in ("expired", "cancelled"):
+            k = key(e.get("id") or _id_for_name(e.get("item"), names), e.get("item"))
+            if k in rows:
+                rows[k]["expired"] += int(e.get("returned") or e.get("qty") or 1)
+    avg = {k: r["spent"] / r["bought"] for k, r in rows.items() if r["bought"]}
+    items = []
+    for k, r in rows.items():
+        cost = avg.get(k, 0) * min(r["sold"], r["bought"])
+        profit = round(r["received"] - cost)
+        days = round(sum(r["days"]) / len(r["days"]), 2) if r["days"] else None
+        items.append([r["item"], r["name"], r["bought"], r["spent"], r["sold"], r["received"], profit, r["held"],
+                      round(r["heldCost"]), r["expired"], days])
+    items.sort(key=lambda x: -x[6])
+
+    by_day: dict = {}
+    def day(t):
+        k = datetime.fromtimestamp(t).strftime("%Y-%m-%d")
+        return by_day.setdefault(k, {"spent": 0, "received": 0, "profit": 0.0, "sales": 0, "buys": 0, "expired": 0})
+    for b in buys:
+        d = day(b["t"])
+        d["spent"] += b["cost"]
+        d["buys"] += 1
+    for x in sold:
+        d = day(x["t"])
+        d["received"] += x["got"]
+        d["sales"] += 1
+        d["profit"] += x["got"] - avg.get(key(x["item"], x["name"]), 0) * x["qty"]
+    for e in mail:
+        if e.get("kind") in ("expired", "cancelled"):
+            day(int(e.get("t") or 0))["expired"] += 1
+    days, running = [], 0
+    for k in sorted(by_day):
+        d = by_day[k]
+        profit = round(d["profit"])
+        running += profit
+        days.append([k, d["spent"], d["received"], profit, d["sales"], d["buys"], d["expired"], running])
+    days.reverse()
+    return {"generated": int(time.time()), "items": items, "days": days}
+
+
+PASSPHRASE_ROUNDS = 200_000
+
+
+def _keystream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    """data XOR (HMAC-SHA256(key, nonce || block number) for block 0, 1, 2 ...): a stream cipher from the
+    standard library alone, which the phone's browser can repeat with its built-in WebCrypto."""
+    import hashlib
+    import hmac
+    out = bytearray(len(data))
+    for i in range(0, len(data), 32):
+        block = hmac.new(key, nonce + (i // 32).to_bytes(4, "big"), hashlib.sha256).digest()
+        chunk = data[i:i + 32]
+        out[i:i + len(chunk)] = bytes(a ^ b for a, b in zip(chunk, block))
+    return bytes(out)
+
+
+def _keys(passphrase: str, salt: bytes) -> tuple[bytes, bytes]:
+    import hashlib
+    material = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, PASSPHRASE_ROUNDS, 64)
+    return material[:32], material[32:]
+
+
+def seal(obj, passphrase: str) -> dict:
+    """Encrypt obj (as JSON) with the passphrase: PBKDF2-SHA256 keys, an HMAC-SHA256 keystream, and an
+    HMAC-SHA256 tag over everything (encrypt-then-MAC), so a wrong passphrase or tampering is detected."""
+    import hashlib
+    import hmac
+    salt, nonce = os.urandom(16), os.urandom(16)
+    enc, mac = _keys(passphrase, salt)
+    ct = _keystream_xor(enc, nonce, json.dumps(obj, separators=(",", ":")).encode("utf-8"))
+    tag = hmac.new(mac, salt + nonce + ct, hashlib.sha256).digest()
+    b64 = lambda b: base64.b64encode(b).decode()
+    return {"v": 1, "rounds": PASSPHRASE_ROUNDS, "salt": b64(salt), "nonce": b64(nonce), "data": b64(ct), "tag": b64(tag)}
+
+
+def unseal(box: dict, passphrase: str):
+    """The reverse of seal(); raises ValueError for a wrong passphrase or a changed box."""
+    import hashlib
+    import hmac
+    salt, nonce, ct, tag = (base64.b64decode(box[k]) for k in ("salt", "nonce", "data", "tag"))
+    enc, mac = _keys(passphrase, salt)
+    if not hmac.compare_digest(hmac.new(mac, salt + nonce + ct, hashlib.sha256).digest(), tag):
+        raise ValueError("wrong passphrase, or the data was changed")
+    return json.loads(_keystream_xor(enc, nonce, ct))
+
+
 def upload_live(repo: str, token: str, scans: dict, items: dict | None = None, mine: dict | None = None,
-                costs: dict | None = None):
+                costs: dict | None = None, personal: dict | None = None):
     """Your latest scans on the 'live' branch as live.json, for the phone app, with the item details the
     game gave (the cloud adds the ones Blizzard's database lacks)."""
     payload = json.dumps({"generated": int(time.time()), "houses": scans, "items": items or {}, "mine": mine or {},
-                          "costs": costs or {}},
+                          "costs": costs or {}, "personal": personal},
                          separators=(",", ":")).encode()
     upload_branch(repo, token, "live", "live.json", payload, "Your latest auction house scan")
 
@@ -2451,7 +2610,13 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
     items = read_game_items(cfg)
     mine = read_my_auctions(cfg)
     costs = read_trade_costs(cfg)
-    mine_key = json.dumps([mine, costs], sort_keys=True)
+    passphrase = cfg.get("cloud", "passphrase", fallback="").strip()
+    history = read_history(cfg) if passphrase and not passphrase.startswith("PUT_") else None
+    if history is None and not sent.get("_said_passphrase"):
+        print("To see your sales history on the phone, set [cloud] passphrase in config.ini (see config.example.ini).")
+        sent = {**sent, "_said_passphrase": 1}
+    mine_key = json.dumps([mine, costs, history and {k: v for k, v in history.items() if k != "generated"}],
+                          sort_keys=True)
     if (not scans and not items and not mine) or (all(sent.get(k) == v["t"] for k, v in scans.items())
                                                   and len(items) <= sent.get("_items", 0)
                                                   and mine_key == sent.get("_mine", "{}")):
@@ -2461,7 +2626,7 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
             print("Found a full scan, but [cloud] token isn't set in config.ini, so it isn't sent to the phone app.")
         return {**sent, "_warned": 1}
     try:
-        upload_live(repo, token, scans, items, mine, costs)
+        upload_live(repo, token, scans, items, mine, costs, seal(history, passphrase) if history else None)
     except urllib.error.HTTPError as err:
         hint = " Check [cloud] token in config.ini (it needs Contents: Read and write)." if err.code in (401, 403, 404) else ""
         print(f"{datetime.now():%H:%M}  Couldn't send your scan to the phone app (GitHub said {err.code}).{hint}")
@@ -2477,6 +2642,9 @@ def send_scans(cfg, repo: str, houses: list[tuple[str, int]], sent: dict) -> dic
         up = sum(1 for m in mine.values() if not m.get("state"))
         print(f"{datetime.now():%H:%M}  Sent your auctions: {up} up, {len(mine) - up} finished. "
               f"You'll get a phone alert when one sells.")
+        if history:
+            print(f"{datetime.now():%H:%M}  Sent your sales history, sealed with your passphrase "
+                  f"({len(history['items'])} items, {len(history['days'])} days).")
     return {**sent, **{k: v["t"] for k, v in scans.items()}, "_items": len(items), "_mine": mine_key}
 
 

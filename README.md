@@ -182,6 +182,11 @@ The Deals window's **My trades** has three views (buttons at the top): **Each tr
   stock at cost and at today's price.
 - `/pb days` and `/pb items` print the same in chat.
 
+**On the phone** (Sold tab: Recent sales / By item / By day, with a profit-per-day chart): set `passphrase =` under
+`[cloud]` in `companion\config.ini`. Play mode then sends the same figures sealed with it (the site is public, so
+nobody can read them without the passphrase); the phone asks for it once and keeps it on the phone. Without a
+passphrase the history stays on your PC.
+
 Everything is read from your trades (purchases) and your "Auction successful" mail (sales, exact gold after the
 cut), so open your mailbox to bring sales in. Things you never bought (farmed or crafted) count in full as profit.
 Nothing in your saved data is changed.

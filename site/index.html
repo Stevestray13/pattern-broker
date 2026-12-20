@@ -505,9 +505,136 @@ function renderMine() {
 }
 
 // Everything of yours that sold (whole auctions, and part-sold stacks), with the profit where the purchase is known
+// ---------------------------------------------------------------- your sales history (sealed by play mode)
+// Play mode seals it with your passphrase (companion: seal()): PBKDF2-SHA256 keys, an HMAC-SHA256 keystream and
+// an HMAC tag. Unsealed here, on your phone only; the passphrase is kept on this phone.
+const b64bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function unseal(box, passphrase) {
+  const te = new TextEncoder(), subtle = crypto.subtle;
+  const salt = b64bytes(box.salt), nonce = b64bytes(box.nonce), data = b64bytes(box.data), tag = b64bytes(box.tag);
+  const base = await subtle.importKey("raw", te.encode(passphrase), "PBKDF2", false, ["deriveBits"]);
+  const bits = new Uint8Array(await subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: box.rounds }, base, 512));
+  const hmacKey = raw => subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const encKey = await hmacKey(bits.slice(0, 32)), macKey = await hmacKey(bits.slice(32));
+  const signed = new Uint8Array(salt.length + nonce.length + data.length);
+  signed.set(salt); signed.set(nonce, salt.length); signed.set(data, salt.length + nonce.length);
+  const check = new Uint8Array(await subtle.sign("HMAC", macKey, signed));
+  if (check.length !== tag.length || check.some((b, i) => b !== tag[i])) throw new Error("wrong passphrase");
+  const blocks = [];
+  for (let i = 0; i * 32 < data.length; i++) {
+    const msg = new Uint8Array(nonce.length + 4);
+    msg.set(nonce); new DataView(msg.buffer).setUint32(nonce.length, i);
+    blocks.push(subtle.sign("HMAC", encKey, msg));
+  }
+  const stream = await Promise.all(blocks);
+  const out = data.map((b, i) => b ^ new Uint8Array(stream[i >> 5])[i & 31]);
+  return JSON.parse(new TextDecoder().decode(out));
+}
+const salesHist = { box: null, data: null, error: null, busy: false };
+async function openHistory(passphrase) {
+  const box = state.live && state.live.personal;
+  if (!box) return;
+  if (salesHist.box === box.tag && salesHist.data) return;
+  salesHist.busy = true; salesHist.error = null;
+  try {
+    salesHist.data = await unseal(box, passphrase);
+    salesHist.box = box.tag;
+    store.set("pb.passphrase", passphrase);
+  } catch (e) {
+    salesHist.data = null;
+    salesHist.error = "That passphrase didn't open it. It's the one after passphrase = in config.ini on your PC.";
+  }
+  salesHist.busy = false;
+  if (state.tab === "sold") renderSold();
+}
+
+// Item row: [item, name, bought, spent, sold, received, profit, held, heldCost, expired, days to sell]
+// Day row: [day, spent, received, profit, sales, buys, expired, running total]
+function historyLocked(m) {
+  const box = state.live && state.live.personal;
+  if (!box) {
+    m.insertAdjacentHTML("beforeend", `<div class="empty">Your sales history hasn't been sent yet.<br><br>
+      On your PC, set <b>passphrase =</b> under [cloud] in companion\\config.ini, and keep play mode running:
+      it sends your history, sealed with that passphrase, after your next /reload.</div>`);
+    return true;
+  }
+  if (salesHist.data && salesHist.box === box.tag) return false;
+  const saved = store.get("pb.passphrase");
+  if (saved && !salesHist.error && !salesHist.busy) { openHistory(saved); }
+  if (salesHist.busy || (saved && !salesHist.error)) {
+    m.insertAdjacentHTML("beforeend", `<div class="empty">Unlocking your sales history…</div>`);
+    return true;
+  }
+  m.insertAdjacentHTML("beforeend", `<div class="card" style="cursor:default"><div class="name">Your sales history is sealed</div>
+    <div class="sub">It's public on the site, so play mode sealed it with your passphrase. Type it once: it's kept on this phone only.</div>
+    <input type="password" id="pass" placeholder="Passphrase from config.ini" autocomplete="current-password"
+      style="width:100%;margin:10px 0;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--ink);font-size:16px">
+    <button class="pill on" id="unlock">Unlock</button>
+    ${salesHist.error ? `<div class="sub bad" style="margin-top:8px">${esc(salesHist.error)}</div>` : ""}</div>`);
+  const go = () => openHistory($("pass").value);
+  $("unlock").onclick = go;
+  $("pass").onkeydown = e => { if (e.key === "Enter") go(); };
+  return true;
+}
+
+function profitChart(days) {
+  const last = days.slice(0, 30).reverse();                   // oldest first, up to 30 days
+  if (last.length < 2) return "";
+  const w = 340, h = 110, top = 8, bottom = 18, max = Math.max(1, ...last.map(d => Math.abs(d[3])));
+  const zero = top + (h - top - bottom) / 2, scale = (h - top - bottom) / 2 / max, bw = (w - 8) / last.length;
+  const bars = last.map((d, i) => {
+    const v = d[3] * scale, y = v >= 0 ? zero - v : zero;
+    return `<rect x="${4 + i * bw + 1}" y="${y.toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="${Math.max(1, Math.abs(v)).toFixed(1)}"
+      fill="var(--${d[3] >= 0 ? "good" : "bad"})"><title>${d[0]}: ${(d[3] / 10000).toFixed(2)}g</title></rect>`;
+  }).join("");
+  return `<div class="chart"><svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto">
+    <line x1="4" x2="${w - 4}" y1="${zero}" y2="${zero}" stroke="var(--line)"/>${bars}</svg>
+    <div class="line sub" style="display:flex;justify-content:space-between"><span>${esc(last[0][0])}</span><span>profit per day</span><span>${esc(last.at(-1)[0])}</span></div></div>`;
+}
+
+function renderHistoryItems(m) {
+  const rows = salesHist.data.items;
+  const total = rows.reduce((t, r) => ({ profit: t.profit + r[6], cost: t.cost + (r[2] ? r[3] / r[2] * Math.min(r[4], r[2]) : 0) }), { profit: 0, cost: 0 });
+  const houses = state.data.houses || {}, mine = houses.Horde || Object.values(houses)[0] || { items: {} };
+  m.insertAdjacentHTML("beforeend", `<div class="section">${rows.length} items · profit <span class="${total.profit < 0 ? "bad" : "good"}">${signed(total.profit)}</span>`
+    + (total.cost ? ` · return ${Math.round(total.profit / total.cost * 100)}%` : "") + `</div>`
+    + rows.map(([id, name, bought, spent, sold, received, profit, held, heldCost, expired, days]) => {
+      const now = id && mine.items[id] ? mine.items[id][0] : null;
+      const cost = bought ? spent / bought * Math.min(sold, bought) : 0;
+      return `<div class="card" ${id ? `data-id="${id}"` : ""}><div class="line"><div class="name ${id ? qClass(id) : ""}">${esc((id && state.data.names[id]) || name || "Item")}</div>
+        <div class="big"><span class="${profit < 0 ? "bad" : "good"}">${signed(profit)}</span></div></div>
+        <div class="sub">${bought ? `Bought ${bought} at ${money(spent / bought)}` : "Farmed or crafted"} · ${sold ? `sold ${sold} at ${money(received / sold)} after the cut` : "none sold yet"}`
+        + (cost ? ` · return ${Math.round(profit / cost * 100)}%` : "")
+        + (days != null ? ` · ${days.toFixed(1)} days to sell` : "") + (expired ? ` · ${expired} came back` : "")
+        + (held ? `<br>${held} unsold, cost ${money(heldCost)}${now ? `, worth ${money(now * held)} at today's lowest` : ""}` : "") + `</div></div>`;
+    }).join(""));
+}
+
+function renderHistoryDays(m) {
+  const days = salesHist.data.days;
+  const week = days.filter(d => d[0] >= new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10))
+    .reduce((t, d) => ({ spent: t.spent + d[1], received: t.received + d[2], profit: t.profit + d[3] }), { spent: 0, received: 0, profit: 0 });
+  const label = k => new Date(k + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  m.insertAdjacentHTML("beforeend", `<div class="section">Last 7 days · spent ${money(week.spent)} · received ${money(week.received)} · profit
+      <span class="${week.profit < 0 ? "bad" : "good"}">${signed(week.profit)}</span></div>` + profitChart(days)
+    + days.map(([k, spent, received, profit, sales, buys, expired, running]) => `<div class="card" style="cursor:default">
+      <div class="line"><div class="name">${esc(label(k))}</div><div class="big"><span class="${profit < 0 ? "bad" : profit > 0 ? "good" : "sub"}">${profit ? signed(profit) : "–"}</span></div></div>
+      <div class="sub">Spent ${money(spent)} · received ${money(received)} · ${sales} sale${sales === 1 ? "" : "s"} · ${buys} purchase${buys === 1 ? "" : "s"}`
+      + (expired ? ` · ${expired} came back` : "") + `<br>Running total ${signed(running)}</div></div>`).join(""));
+}
+
+const SOLD_MODES = [["recent", "Recent sales"], ["items", "By item"], ["days", "By day"]];
 const SOLD_FILTERS = [["all", "All"], ["day", "Last 24 h"], ["week", "Last 7 days"]];
 function renderSold() {
   const m = $("main");
+  const mode = store.get("pb.soldMode") || "recent";
+  if (mode !== "recent") {
+    m.innerHTML = chipRow("soldModes", SOLD_MODES, mode);
+    if (!historyLocked(m)) (mode === "items" ? renderHistoryItems : renderHistoryDays)(m);
+    m.querySelectorAll("#soldModes [data-k]").forEach(b => b.onclick = () => { store.set("pb.soldMode", b.dataset.k); renderSold(); });
+    m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+    return;
+  }
   const costs = state.data.costs || {};
   const now = Date.now() / 1000;
   const filter = store.get("pb.soldFilter") || "all";
@@ -522,7 +649,7 @@ function renderSold() {
     .sort((a, b) => (b.when || now) - (a.when || now));
   const total = sales.reduce((t, x) => ({ got: t.got + x.got, profit: t.profit + (x.profit || 0), known: t.known + (x.profit != null ? 1 : 0) }),
                              { got: 0, profit: 0, known: 0 });
-  m.innerHTML = chipRow("soldChips", SOLD_FILTERS, filter)
+  m.innerHTML = chipRow("soldModes", SOLD_MODES, mode) + chipRow("soldChips", SOLD_FILTERS, filter)
     + (sales.length ? `<div class="section">${sales.length} sale${sales.length === 1 ? "" : "s"} · received ${money(total.got)} after the cut`
         + (total.known ? ` · profit <span class="${total.profit < 0 ? "bad" : "good"}">${signed(total.profit)}</span>` : "")
         + (total.known < sales.length ? ` <span class="sub">(profit only where the purchase is recorded)</span>` : "") + `</div>`
@@ -534,6 +661,7 @@ function renderSold() {
     : `<div class="empty">${filter === "all" ? "Nothing of yours has sold yet." : "Nothing sold in this period."}<br><br>
        Sales show up here about an hour after they happen, when Blizzard publishes the next snapshot.</div>`);
   m.querySelectorAll("#soldChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.soldFilter", b.dataset.k); renderSold(); });
+  m.querySelectorAll("#soldModes [data-k]").forEach(b => b.onclick = () => { store.set("pb.soldMode", b.dataset.k); renderSold(); });
   m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
 }
 
