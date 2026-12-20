@@ -19,6 +19,7 @@ import json
 import lzma
 import os
 import shutil
+import subprocess
 import sys
 import time
 import urllib.request
@@ -28,7 +29,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "companion"))
 import pattern_broker_companion as pb  # noqa: E402
 
-DB_GZ = ROOT / "history.sqlite.gz"     # restored from / saved to the 'data' branch by the workflow
+# The price history lives on the 'data' branch, which the workflow unpacks into HIST before this runs and
+# publishes from it afterwards: xz-compressed and split into parts under GitHub's file size limit (100 MB;
+# it warns from 50 MB). Before December 2026 it was one gzip file, which is still read once if found.
+HIST = ROOT / "history"
+PART_NAME = "history.sqlite.xz"
+PART_SIZE = 45 * 1000 * 1000
+DB_GZ = HIST / "history.sqlite.gz"
 DB = ROOT / "history.sqlite"
 SEED = ROOT / "history-seed.sqlite.xz"   # price history sent once from the PC companion ('seed' branch)
 SEED_DB = ROOT / "history-seed.sqlite"
@@ -65,10 +72,26 @@ def copy_site():
     page.write_text(page.read_text(encoding="utf-8").replace('"__BUILD__"', f'"{site_build()}"', 1), encoding="utf-8")
 
 
+def history_parts() -> list[Path]:
+    return sorted(HIST.glob(PART_NAME + ".*"))
+
+
 def restore_db():
-    if DB_GZ.exists():
+    """Unpack the saved history into DB: the xz parts, or the older single gzip file."""
+    parts = history_parts()
+    if parts:
+        packed = b"".join(p.read_bytes() for p in parts)
+        if shutil.which("xz"):
+            DB.write_bytes(subprocess.run(["xz", "-d", "-c"], input=packed, capture_output=True, check=True).stdout)
+        else:
+            DB.write_bytes(lzma.decompress(packed))
+        print(f"History restored: {len(packed) / 1e6:.1f} MB in {len(parts)} part(s).")
+    elif DB_GZ.exists():
         with gzip.open(DB_GZ, "rb") as src, open(DB, "wb") as dst:
             shutil.copyfileobj(src, dst)
+        print(f"History restored from the older gzip file ({DB_GZ.stat().st_size / 1e6:.1f} MB).")
+    else:
+        print("No history yet: starting fresh.")
 
 
 def merge_seed(db, houses_cfg):
@@ -135,11 +158,22 @@ def merge_game_items(db):
 
 
 def save_db(db):
+    """Pack DB for the 'data' branch: xz (about 40% smaller than gzip), split into parts under PART_SIZE.
+    Only the new parts are left in HIST, so the workflow publishes exactly these."""
     db.execute("VACUUM")
     db.close()
-    with open(DB, "rb") as src, gzip.open(DB_GZ, "wb", compresslevel=9) as dst:
-        shutil.copyfileobj(src, dst)
-    print(f"History saved: {DB_GZ.stat().st_size / 1e6:.1f} MB compressed.")
+    if shutil.which("xz"):                         # the runner's xz uses every core: about 20 s for 175 MB
+        packed = subprocess.run(["xz", "-T0", "-6", "-c", str(DB)], capture_output=True, check=True).stdout
+    else:
+        packed = lzma.compress(DB.read_bytes(), preset=6)
+    if HIST.exists():
+        shutil.rmtree(HIST)
+    HIST.mkdir(parents=True)
+    count = 0
+    for i in range(0, len(packed), PART_SIZE):
+        (HIST / f"{PART_NAME}.{count:03d}").write_bytes(packed[i:i + PART_SIZE])
+        count += 1
+    print(f"History saved: {len(packed) / 1e6:.1f} MB compressed, in {count} part(s).")
 
 
 # --------------------------------------------------------------------------- phone alerts

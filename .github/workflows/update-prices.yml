@@ -29,9 +29,11 @@ jobs:
 
       - name: Get the saved price history
         run: |
+          # every file on the 'data' branch (the history in parts, or the older single file) into history/
+          mkdir -p history
           if git fetch --depth=1 origin data 2>/dev/null; then
-            git show FETCH_HEAD:history.sqlite.gz > history.sqlite.gz
-            echo "History restored ($(du -h history.sqlite.gz | cut -f1))."
+            git archive FETCH_HEAD | tar -x -C history
+            echo "History fetched: $(du -sh history | cut -f1) in $(ls history | wc -l) file(s)."
           else
             echo "No history yet: starting fresh."
           fi
@@ -67,9 +69,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ ! -f history.sqlite.gz ]; then echo "Nothing to save yet."; exit 0; fi
-          mkdir -p /tmp/data && cp history.sqlite.gz /tmp/data/ && cd /tmp/data
-          git init -q && git checkout -q -b data && git add history.sqlite.gz
+          if ! ls history/history.sqlite.xz.* >/dev/null 2>&1; then echo "Nothing to save yet."; exit 0; fi
+          mkdir -p /tmp/data && cp history/history.sqlite.xz.* /tmp/data/ && cd /tmp/data
+          git init -q && git checkout -q -b data && git add .
           git -c user.name="pattern-broker" -c user.email="pattern-broker@users.noreply.github.com" \
             commit -q -m "Price history $(date -u '+%Y-%m-%d %H:%M') UTC"
           # one commit only, replaced every run, so the repository doesn't grow

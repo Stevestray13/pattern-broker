@@ -2297,35 +2297,6 @@ def cloud_repo(cfg) -> str:
     return repo
 
 
-def download_cloud_history(repo: str, target: Path) -> bool:
-    """Fetch the cloud updater's history from the 'data' branch into target. True when it changed."""
-    url = f"https://raw.githubusercontent.com/{repo}/data/history.sqlite.gz"
-    tag_file = target.with_suffix(".etag")
-    headers = {"User-Agent": "pattern-broker-companion"}
-    if target.exists() and tag_file.exists():
-        etag, _, modified = tag_file.read_text(encoding="utf-8").partition("\n")
-        if etag.strip():
-            headers["If-None-Match"] = etag.strip()
-        if modified.strip():
-            headers["If-Modified-Since"] = modified.strip()
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300) as resp:
-            packed = resp.read()
-            etag = f"{resp.headers.get('ETag') or ''}\n{resp.headers.get('Last-Modified') or ''}"
-    except urllib.error.HTTPError as err:
-        if err.code == 304:
-            return False
-        if err.code == 404:
-            raise OSError("no cloud history yet: check that the 'Update prices' workflow has run "
-                          "successfully on GitHub") from None
-        raise
-    tmp = target.with_suffix(".download")
-    tmp.write_bytes(gzip.decompress(packed))
-    os.replace(tmp, target)                          # the old copy only goes once the new one is complete
-    tag_file.write_text(etag, encoding="utf-8")
-    return True
-
-
 def cloud_houses(cfg, repo: str, prefer_config: bool = True) -> list[tuple[str, int]]:
     """The houses from config.ini, or else the ones the cloud updater uses (from the phone app's data)."""
     houses = house_list(cfg) if prefer_config else []

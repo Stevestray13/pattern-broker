@@ -5,3 +5,4 @@ __pycache__/
 site_out/
 *.sqlite.xz
 seed_merged
+history/
