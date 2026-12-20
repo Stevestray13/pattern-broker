@@ -12,6 +12,7 @@ local function prices(age)
         [2589] = { 900, 950, 80, 940, 950, 180, nil, nil, 8, 3, nil, 12, 11520, 930, 945, 960, NOW - 2400 } } },
     },
     deals = { Horde = { { 2589, "Linen Cloth", 500, 900, 6, 2400, 58, "Sell at Blackwater (quick)", {}, "Blackwater", 288, 268416 } } },
+    outliers = { Blackwater = { { "high", 2589, 1500, 600, 2500, 34, 12, "Horde", 600, nil, 1199 } } },
   }
 end
 
@@ -30,11 +31,12 @@ wow.check("tooltip shows both houses, sales and the flip", function()
   assert(text:find("Blackwater lowest"), text)
   assert(text:find("Sold per day"), text)
   assert(text:find("Flip: buy at Horde, sell at Blackwater"), text)
+  assert(text:find("Outlier: high at Blackwater"), text)
 end)
 
 wow.check("the deals window opens on every view", function()
   ns.ToggleDealsWindow()
-  for _, view in ipairs({ "consumables", "deals", "weekend", "floors", "trades" }) do ns.ShowView(view) end
+  for _, view in ipairs({ "consumables", "deals", "outliers", "weekend", "floors", "trades" }) do ns.ShowView(view) end
 end)
 
 wow.check("a full scan (also Auctionator's) is saved with its price levels", function()

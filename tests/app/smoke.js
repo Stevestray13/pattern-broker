@@ -17,7 +17,13 @@ const data = {
       2589: [900, 950, 12, 940, 950, 180, null, null, [9, 9], 12, 11520, 930, 945, 960, now - 2400] } },
   },
   deals: { Horde: [[2589, 500, 900, 6, 2400, 58, "Sell at Blackwater (quick)", ["Why"], "Blackwater", 288, 268416]] },
-  consumables: [], mine: [
+  consumables: [],
+  outliers: {
+    Blackwater: [["empty", 13445, 1100, 1200, null, 157, 0, "Horde", 1100, now - 7200, 1200],
+                 ["low", 2589, 300, 900, 333, 180, 40, "Horde", 500, null, null]],
+    Horde: [["high", 2589, 1500, 600, 2500, 34, 12, "Blackwater", 900, null, 1199]],
+  },
+  mine: [
     [1, 15751, "Horde", 1, 1, "sold", 420000, now + 9e4, now - 3000, 1, null, null, null],
     [3, 13445, "Blackwater", 5, 4, "listed", 1105, now + 80000, null, 1, 25, 30, null],
   ],

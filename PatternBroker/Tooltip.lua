@@ -92,6 +92,19 @@ function ns.TooltipLines(itemID)
     local vol = ns.VolumeOf and ns.VolumeOf(tonumber(d[11]) or 0)
     if vol then lines[#lines + 1] = { "  " .. vol.label, "ranks higher in the deals list" } end
   end
+  for _, o in ipairs(ns.OutliersFor and ns.OutliersFor(itemID) or {}) do
+    local house, what, now, usual, ratio, perDay, listAt = unpack(o)
+    if what == "empty" then
+      lines[#lines + 1] = { "Outlier: none at " .. house, string.format("sells ~%s a day at %s", perDay >= 10 and
+        string.format("%d", math.floor(perDay + 0.5)) or string.format("%.1f", perDay), ns.Money(usual)) }
+    elseif what == "high" then
+      lines[#lines + 1] = { "Outlier: high at " .. house, string.format("%.1fx usual %s: list ~%s", ratio, ns.Money(usual),
+        ns.Money(listAt or usual)) }
+    else
+      lines[#lines + 1] = { "Outlier: low at " .. house, string.format("%d%% of usual %s: buy chance",
+        math.floor(ratio * 100 + 0.5), ns.Money(usual)) }
+    end
+  end
   local sales = ns.SalesStats(itemID, ns.ItemName(itemID))
   if sales then
     local txt = string.format("%d sold", sales.units)

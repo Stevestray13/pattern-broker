@@ -259,6 +259,38 @@ function render() {
   const m = $("main");
   const it = items();
   const flipMode = store.get("pb.flipMode") || "cons";
+  if (state.tab === "deals" && flipMode === "out") {
+    // unusual moments at either house, strongest first. Row: [empty|high|low, item, now (or last seen), usual sale
+    // price, ratio per mille, sold a day there, units at that price, other house, its lowest, last seen, list at]
+    const WHAT = { empty: ["Empty", "g"], high: ["High", "bad"], low: ["Low", "good"] };
+    const outFilter = store.get("pb.outFilter") || "all";
+    let rows = Object.entries(state.data.outliers || {}).flatMap(([house, list]) => list.map((r, i) => [house, r, i]));
+    const counts = { all: rows.length };
+    rows.forEach(([, r]) => { counts[r[0]] = (counts[r[0]] || 0) + 1; });
+    if (outFilter !== "all") rows = rows.filter(([, r]) => r[0] === outFilter);
+    rows.sort((a, b) => a[2] - b[2]);                          // each house's own ranking, interleaved
+    m.innerHTML = chipRow("flipChips", FLIP_MODES, flipMode)
+      + chipRow("outChips", [["all", "All"], ["empty", "Empty house"], ["high", "Unusually high"], ["low", "Unusually low"]].filter(([k]) => k === "all" || counts[k]), outFilter, counts)
+      + (rows.length ? rows.map(([house, [what, id, now, avg, ratio, perDayThere, units, other, otherLow, seen, listAt]]) => {
+          const [label, cls] = WHAT[what] || [what, ""];
+          const detail = what === "empty"
+            ? `None listed at <b>${esc(house)}</b>, where about <b>${perDay(perDayThere)}</b> sell a day at around ${money(avg)}.`
+              + (other && otherLow ? ` <b>${esc(other)}</b> has it from ${money(otherLow)}.` : "") + (seen ? ` Last listed ${ago(seen)}.` : "")
+            : what === "high"
+            ? `Lowest at <b>${esc(house)}</b> is ${money(now)}, <b>${(ratio / 1000).toFixed(1)}×</b> its usual ${money(avg)} · ${perDay(perDayThere)} sell a day.
+               List yours at about <b>${money(listAt)}</b>; don't buy here now.`
+            : `Lowest at <b>${esc(house)}</b> is ${money(now)}, only <b>${Math.round(ratio / 10)}%</b> of its usual ${money(avg)}:
+               ${units} listed that cheap · ${perDay(perDayThere)} sell a day. A buy chance.`
+              + (other && otherLow ? ` ${esc(other)}: ${money(otherLow)}.` : "");
+          return card(id, `<span class="${cls}">${label}</span>`, detail);
+        }).join("")
+      : `<div class="empty">Nothing unusual right now.<br><br>Outliers are an empty auction house where an item usually sells 100+ a day,
+         or a price 1.5× above or 40% below what it usually sells for.</div>`);
+    m.querySelectorAll("#flipChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.flipMode", b.dataset.k); render(); });
+    m.querySelectorAll("#outChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.outFilter", b.dataset.k); render(); });
+    m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
+    return;
+  }
   if (state.tab === "deals" && flipMode === "cons") {
     // every consumable and ammunition flip, both directions, ranked by profit a day: the price gap after the cut
     // times the units a day that sell at the other house. Row: [item, sell at, buy from, buy to, sell for, net each,
@@ -468,7 +500,7 @@ const MINE_FILTERS = [["all", "All"], ["listed", "Listed"], ["relist", "Relist"]
 const mineKind = r => r[12] ? "relist" : r[5];
 const cutOf = kind => kind === "Blackwater" ? 0.15 : 0.05;
 const signed = c => `${c < 0 ? "-" : "+"}${money(Math.abs(c))}`;
-const FLIP_MODES = [["cons", "Consumables"], ["all", "All flips"]];
+const FLIP_MODES = [["cons", "Consumables"], ["all", "All flips"], ["out", "Outliers"]];
 function chipRow(id, list, current, counts) {
   return `<div class="chips" id="${id}">` + list.map(([k, label]) =>
     `<button class="pill ${k === current ? "on" : ""}" data-k="${k}">${label}${counts && counts[k] != null ? ` ${counts[k]}` : ""}</button>`).join("") + `</div>`;

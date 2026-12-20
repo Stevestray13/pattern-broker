@@ -71,3 +71,34 @@ def test_lua_table_reads_saved_variables():
     text = 'X = {\n["a"] = {\n1, -- [1]\n"two", -- [2]\n},\n["b"] = true,\n[3] = -4.5,\n}'
     value, _ = pb.lua_table(text, text.index("{"))
     assert value == {"a": {1: 1, 2: "two"}, "b": True, 3: -4.5}
+
+
+def test_outliers_empty_high_and_low(db):
+    """An item none listed at Blackwater though it sold 100+ a day there; one listed far above and one far below
+    what it really sold for. A slow consumable is left out of the trade lists."""
+    make = Listings()
+    now = 1_800_000_000 // HOUR * HOUR
+    for k in range(30):
+        ts = now - (29 - k) * HOUR
+        last = k == 29
+        bw = [] if last else make.fresh(2589, 1, 900 if k % 2 else 960, 12)          # sells ~12 an hour, then none
+        horde = Listings.fixed(5_000_000, 2589, 20, 500, 10)
+        # 4306: sells at ~1000 all along; in the last hour only dear ones are left (high)
+        horde += make.fresh(4306, 1, 1000 if k % 2 else 1040, 8) if not last else Listings.fixed(6_000_000, 4306, 1, 2500, 5)
+        # 4338: sells at ~1000; in the last hour a cheap stack appears (low)
+        horde += make.fresh(4338, 1, 1000 if k % 2 else 1040, 8) + (Listings.fixed(7_000_000, 4338, 10, 400, 1) if last else [])
+        pb.store_snapshot(db, HORDE, ts, horde)
+        pb.store_snapshot(db, BLACKWATER, ts, bw)
+    houses, _ = pb.build(db, HOUSES, now=now)
+    bw_out = {r[1]: r for r in houses["Blackwater"]["outliers"]}
+    assert bw_out[2589][0] == "empty" and bw_out[2589][7] == "Horde" and bw_out[2589][8] == 500
+    horde_out = {r[1]: r for r in houses["Horde"]["outliers"]}
+    assert horde_out[4306][0] == "high" and horde_out[4306][10] < 2500        # list just under, at most 2x usual
+    assert horde_out[4338][0] == "low" and horde_out[4338][6] == 10
+
+
+def test_slow_consumables_left_out():
+    assert pb.slow_consumable(0, {"sold_per_day": 149})
+    assert not pb.slow_consumable(0, {"sold_per_day": 150})
+    assert pb.slow_consumable(6, None)                     # ammunition counts as a consumable here
+    assert not pb.slow_consumable(7, {"sold_per_day": 1})  # trade goods: the rule doesn't apply

@@ -223,6 +223,26 @@ def send_alerts(db, houses: dict, deals: dict, item_names: dict, watchlist: list
                        f"{kind}: buy {units} from {money(low)}, sell for {money(usual)}, profit about {money(profit)} "
                        f"(confidence {conf}).", site_url)
                 sent += 1
+    # outliers: an empty house where it sells 100+ a day (up to 3), and unusually high prices for items you've
+    # bought before, so you may hold some (up to 2); each item once a day
+    yours = set(trade_costs())
+    empty = high = 0
+    for kind, h in houses.items():
+        for kind_of, item, now_price, avg, ratio, per_day, units, other, other_low, seen, list_at in h.get("outliers") or []:
+            name = item_names.get(item, f"Item {item}")
+            if kind_of == "empty" and empty < 3 and once(f"empty:{kind}:{item}:{now // 86400}"):
+                where = f" {other} has it from {money(other_low)}." if other and other_low else ""
+                notify(topic, f"Empty at {kind}: {name}",
+                       f"None listed at {kind}, where about {per_day:.0f} sell a day at around {money(avg)}.{where} "
+                       f"Whoever lists first sets the price.", site_url)
+                empty += 1
+                sent += 1
+            elif kind_of == "high" and item in yours and high < 2 and once(f"high:{kind}:{item}:{now // 86400}"):
+                notify(topic, f"Selling high at {kind}: {name}",
+                       f"The lowest is {money(now_price)}, {ratio / 1000:.1f}x its usual {money(avg)} (about "
+                       f"{per_day:.0f} sell a day). If you hold some, list at about {money(list_at)}.", site_url)
+                high += 1
+                sent += 1
     db.commit()
     print(f"Alerts sent: {sent}.")
 
@@ -391,6 +411,8 @@ def write_app_data(db, houses: dict, deals: dict, item_names: dict, watchlist: l
         used.update(sold_out)
         data.setdefault("consumables", {})[kind] = h.get("consumables") or []
         used.update(r[0] for r in data["consumables"][kind])
+        data.setdefault("outliers", {})[kind] = h.get("outliers") or []
+        used.update(r[1] for r in data["outliers"][kind])
     data["mine"] = my_auctions_for_app(db)
     costs = trade_costs()
     data["costs"] = {r[1]: costs[r[1]] for r in data["mine"] if r[1] in costs}    # what you paid each, for profit

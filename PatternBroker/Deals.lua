@@ -66,6 +66,17 @@ local VIEWS = {
     { key = "state",    label = "Status",    width = 85,  align = "LEFT" },
     { key = "reason",   label = "Deal",      width = 75,  align = "LEFT" },
   },
+  -- unusual moments: an empty house, a price far above or below what it usually sells for (the cloud finds them)
+  outliers = {
+    { key = "name",     label = "Item",      width = 160, align = "LEFT" },
+    { key = "what",     label = "What",      width = 95,  align = "LEFT" },
+    { key = "now",      label = "Now",       width = 75,  align = "RIGHT" },
+    { key = "avg",      label = "Usually",   width = 75,  align = "RIGHT" },
+    { key = "ratio",    label = "x",         width = 40,  align = "RIGHT" },
+    { key = "perDay",   label = "Sold/day",  width = 60,  align = "RIGHT" },
+    { key = "listAt",   label = "List at",   width = 75,  align = "RIGHT" },
+    { key = "otherLow", label = "Other house", width = 75, align = "RIGHT" },
+  },
   -- your sales history: one row per item, and one per day (Trades.lua works them out from trades and mail)
   items = {
     { key = "name",     label = "Item",      width = 150, align = "LEFT" },
@@ -89,8 +100,8 @@ local VIEWS = {
     { key = "running",  label = "Running total", width = 95, align = "RIGHT" },
   },
 }
-local VIEW_ORDER = { { "consumables", "Consumables" }, { "deals", "Deals" }, { "weekend", "Weekend" },
-                     { "floors", "Floors" }, { "trades", "My trades" } }
+local VIEW_ORDER = { { "consumables", "Consumables" }, { "deals", "Deals" }, { "outliers", "Outliers" },
+                     { "weekend", "Weekend" }, { "floors", "Floors" }, { "trades", "My trades" } }
 -- the three ways to look at your trades, switched with small buttons at the top while one of them is open
 local TRADE_VIEWS = { { "trades", "Each trade" }, { "items", "By item" }, { "history", "By day" } }
 local IS_TRADE_VIEW = { trades = true, items = true, history = true }
@@ -98,12 +109,19 @@ local ALL_VIEWS = {}                                 -- every view, for the rows
 for _, v in ipairs(VIEW_ORDER) do ALL_VIEWS[#ALL_VIEWS + 1] = v end
 ALL_VIEWS[#ALL_VIEWS + 1] = { "items" }
 ALL_VIEWS[#ALL_VIEWS + 1] = { "history" }
-local VIEW_WIDTH = { consumables = 90, trades = 80 }
+local VIEW_WIDTH = { consumables = 86, deals = 52, outliers = 64, weekend = 64, floors = 52, trades = 72 }
 local DEFAULT_SORT = { deals = { "rank", false }, weekend = { "change", true }, floors = { "clearDays", false },
                        trades = { "t", true }, consumables = { "dayProfit", true },
-                       items = { "made", true }, history = { "key", true } }
+                       items = { "made", true }, history = { "key", true }, outliers = { "rank", false } }
 
 local HEADER_HELP = {
+  what     = "Empty: none listed here, though it usually sells 100+ a day. High: the lowest is 1.5x or more what it "
+          .. "usually sells for. Low: the lowest is 60% or less of it.",
+  now      = "The lowest listed now (for an empty house: when it was last seen).",
+  avg      = "What it usually sells for here: the average price of the units that really sold in the last 7 days.",
+  ratio    = "The lowest now against what it usually sells for.",
+  listAt   = "Empty or high: a price to list yours at (just under the lowest, no more than twice the usual).",
+  otherLow = "The lowest at the other auction house: where to buy it for an empty house.",
   avgBuy   = "What you paid for one, on average, over all your purchases of it.",
   avgSell  = "What you received for one after the auction house cut, on average, from your \"Auction successful\" mail.",
   received = "Gold received from sales after the auction house cut (from your mail).",
@@ -258,6 +276,27 @@ local function loadTrades()
   return false
 end
 
+-- Outliers at this house, strongest first (the cloud works them out each hour)
+local WHAT = { empty = "Empty here", high = "Unusually high", low = "Unusually low" }
+local function loadOutliers()
+  wipe(deals)
+  local data = official()
+  local list = data and type(data.outliers) == "table" and data.outliers[kind] or {}
+  local missing = false
+  for i, o in ipairs(list) do
+    -- o = { "empty"/"high"/"low", item, now, usual, ratio per mille, sold a day, units, other house, its lowest,
+    --   last seen, list at }
+    local name, quality, icon = itemInfo(o[2])
+    if not name then missing = true end
+    deals[#deals + 1] = {
+      rank = i, id = o[2], name = name or ("item " .. o[2]), named = name ~= nil, quality = quality, icon = icon,
+      kindOf = o[1], what = WHAT[o[1]] or o[1], now = o[3], avg = o[4], ratio = (o[5] or 0) / 1000, perDay = o[6] or 0,
+      units = o[7] or 0, other = o[8], otherLow = o[9], seen = o[10], listAt = o[11],
+    }
+  end
+  return missing
+end
+
 -- Your sales history by item: what you bought and sold of each, and the gold it made you
 local function loadItems()
   wipe(deals)
@@ -344,6 +383,9 @@ local function scanFlips(here, books, official)
         local avg = o.sale24 or o.sale7d
         perDay = (avg and avg >= resale * 0.98) and o.soldPerDay * 0.5 or 0
       end
+      -- consumables (and ammunition) selling under 150 a day there, all prices, aren't worth trading
+      local itemClass = C_Item and C_Item.GetItemInfoInstant and select(6, C_Item.GetItemInfoInstant(id))
+      if (itemClass == 0 or itemClass == 6) and (o.soldPerDay or 0) < 150 then perDay = 0 end
       if perDay >= 1 then
         local net = resale * (1 - cut)
         -- listings already there at or under that price sell first, so yours must clear within MAX_DAYS
@@ -426,6 +468,7 @@ local function loadDeals()
   if view == "floors" then return loadFloors() end
   if view == "trades" then return loadTrades() end
   if view == "items" then return loadItems() end
+  if view == "outliers" then return loadOutliers() end
   if view == "history" then return loadHistory() end
   wipe(deals)
   local data = official()
@@ -674,6 +717,19 @@ local function signedMoney(fs, m)
   if m > 0 then fs:SetTextColor(0.3, 1, 0.3) elseif m < 0 then fs:SetTextColor(1, 0.45, 0.35) else fs:SetTextColor(0.6, 0.6, 0.6) end
 end
 
+local function fillOutlierRow(row, d)
+  local cells = row.cells.outliers
+  cells.what:SetText(d.what)
+  if d.kindOf == "low" then cells.what:SetTextColor(0.3, 1, 0.3)
+  elseif d.kindOf == "empty" then cells.what:SetTextColor(1, 0.82, 0) else cells.what:SetTextColor(1, 0.55, 0.45) end
+  cells.now:SetText(d.kindOf == "empty" and "none" or ns.Money(d.now or 0))
+  cells.avg:SetText(ns.Money(d.avg or 0))
+  cells.ratio:SetText(d.kindOf == "empty" and "-" or string.format("%.1f", d.ratio))
+  cells.perDay:SetText(perDayText(d.perDay))
+  cells.listAt:SetText(d.listAt and ns.Money(d.listAt) or "-")
+  cells.otherLow:SetText(d.otherLow and ns.Money(d.otherLow) or "-")
+end
+
 local function fillItemRow(row, d)
   local cells = row.cells.items
   cells.bought:SetText(d.bought > 0 and tostring(d.bought) or "-")
@@ -768,6 +824,7 @@ local function update()
     if d and view == "floors" then fillFloorRow(row, d) end
     if d and view == "trades" then fillTradeRow(row, d) end
     if d and view == "items" then fillItemRow(row, d) end
+    if d and view == "outliers" then fillOutlierRow(row, d) end
     if d and view == "history" then fillHistoryRow(row, d) end
     if d and view == "consumables" then fillConsumableRow(row, d) end
     if d and view == "deals" then
@@ -795,6 +852,11 @@ local function update()
       age) or "No price data loaded")
     panel.empty:SetText(n > 0 and "" or "No consumable flips from this auction house right now.\n"
       .. "Try the other house with the buttons on the right, or start play mode and /reload.")
+  elseif view == "outliers" then
+    panel.status:SetText(house and string.format("%s - %d outlier%s - %s", kind, n, n == 1 and "" or "s", age)
+      or "No price data loaded")
+    panel.empty:SetText(n > 0 and "" or "Nothing unusual at this auction house right now.\n"
+      .. "Outliers: none listed where it usually sells 100+ a day, or a price far above or below the usual.")
   elseif view == "items" or view == "history" then
     local s = ns.TradeSummary()
     panel.status:SetText(view == "items" and string.format("%d item%s", n, n == 1 and "" or "s")
@@ -1022,6 +1084,25 @@ local function showWhy(row)
     if timing then
       whyTip:AddLine(" ")
       whyTip:AddLine(timing, 0.6, 0.85, 1, true)
+    end
+    whyTip:AddLine(" ")
+    for _, l in ipairs(ns.TooltipLines(d.id)) do whyTip:AddDoubleLine(l[1], l[2], 0.7, 0.7, 0.7, 1, 1, 1) end
+  elseif view == "outliers" then
+    if d.kindOf == "empty" then
+      whyTip:AddLine(string.format("None listed here at %s. It usually sells about %s a day at around %s, so whoever "
+        .. "lists first sets the price.", kind, perDayText(d.perDay), ns.Money(d.avg)), 1, 0.82, 0, true)
+      if d.other and d.otherLow then
+        whyTip:AddLine(string.format("%s has it from %s: buy there, bring it here.", d.other, ns.Money(d.otherLow)), 0.9, 0.9, 0.9, true)
+      end
+      if d.seen then whyTip:AddLine("Last seen listed here " .. ns.Ago(d.seen) .. ".", 0.7, 0.7, 0.7, true) end
+    elseif d.kindOf == "high" then
+      whyTip:AddLine(string.format("The lowest here is %s, %.1fx what it usually sells for (%s). Selling yours now "
+        .. "pays: list at about %s. Don't buy it here now.", ns.Money(d.now), d.ratio, ns.Money(d.avg),
+        ns.Money(d.listAt or d.avg)), 1, 0.55, 0.45, true)
+    else
+      whyTip:AddLine(string.format("The lowest here is %s, only %d%% of what it usually sells for (%s): %d listed "
+        .. "that cheap. A buy chance, if it holds.", ns.Money(d.now), math.floor(d.ratio * 100 + 0.5), ns.Money(d.avg),
+        d.units), 0.3, 1, 0.3, true)
     end
     whyTip:AddLine(" ")
     for _, l in ipairs(ns.TooltipLines(d.id)) do whyTip:AddDoubleLine(l[1], l[2], 0.7, 0.7, 0.7, 1, 1, 1) end

@@ -171,6 +171,21 @@ fresh as Blizzard publishes them (hourly):
   At login, prices over 2 hours old get a chat note.
 - **Your own `/pb scan` is the freshest:** it updates tooltips and that house's deals straight away.
 
+### Outliers
+Unusual moments, worked out by the cloud every hour at each auction house:
+- **Empty house:** none listed, though it usually sells 100 or more a day there. Whoever lists first sets the price;
+  the other house's lowest says where to buy it.
+- **Unusually high:** the lowest is 1.5x or more what it really sold for over the last 7 days. Sell yours (a price
+  to list at: just under the lowest, at most twice the usual), don't buy.
+- **Unusually low:** the lowest is 60% or less of it: a buy chance.
+
+Only items selling 10+ a day (consumables 150+) with 10+ hours of recorded sale prices count. They're in the
+Deals window's **Outliers** view, on tooltips, under **Flips > Outliers** on the phone, and as phone alerts (empty
+houses, and high prices for items you've bought before).
+
+**Consumables** (and ammunition) selling under **150 a day** at the house you'd sell at are left out of every
+trade list: the Consumables list, the flips, and the flips your own scan works out.
+
 ### Your sales history
 The Deals window's **My trades** has three views (buttons at the top): **Each trade**, **By item** and **By day**.
 - **By item:** bought, average buy price, sold, average sell price after the cut, gold received, profit, units still

@@ -1368,6 +1368,11 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
                 rows.append(row)
                 meta[item] = (c[0]["label"], c[0]["raw_shown"])
         rows = [r for r in rows if keep_deal(r, item_class.get(r[0]))]
+        # consumables selling under 150 a day at the house you'd sell at: left out (for a flip, the other house)
+        def sell_stats(r):
+            at = r[8] if len(r) > 8 and r[8] in out_houses else kind
+            return out_houses[at]["items"].get(r[0]) or (out_houses[at].get("gone") or {}).get(r[0])
+        rows = [r for r in rows if not slow_consumable(item_class.get(r[0]), sell_stats(r))]
         for r in rows:
             label = volume_label(deal_per_day(r))
             if label:
@@ -1388,9 +1393,73 @@ def build(db, houses: list[tuple[str, int]], now: int | None = None, replay: boo
         h["log"] += [("Craft", r[0], r[3], r[4], r[5], raw_crafts[r[0]]) for r in h["crafts"]]
         h["record"] = record_summary(record, kind)
     consumable_board(out_houses, item_class)
+    find_outliers(out_houses, item_class)
     for h in out_houses.values():
         h.pop("by_item", None)
     return out_houses, out_deals
+
+
+# =========================================================================== outliers
+# Unusual moments worth a look, per house:
+#   empty  none listed now, though it usually sells EMPTY_MIN_PER_DAY or more a day there: whoever lists first
+#          sets the price (with where to buy it, if the other house has it)
+#   high   the lowest price is SPIKE_RATIO or more times its 7-day average sale price: sell yours now, don't buy
+#   low    the lowest price is LOW_RATIO or less of its 7-day average sale price: a buy chance
+# Prices compared are what units really sold for (sale prices), over at least OUTLIER_MIN_HOURS watched hours,
+# for items selling OUTLIER_MIN_PER_DAY or more a day (consumables: CONSUMABLE_MIN_PER_DAY).
+EMPTY_MIN_PER_DAY = 100
+SPIKE_RATIO, LOW_RATIO = 1.5, 0.6
+SPIKE_SELL_CAP = 2.0                # a high outlier's suggested price: just under the lowest, at most 2x the usual
+OUTLIER_VOLUME_CAP = 100            # a day's sales counted for ranking (estimates of huge volumes are rough)
+OUTLIER_MIN_PER_DAY = 10
+OUTLIER_MIN_HOURS = 10
+OUTLIER_ROWS = 60
+
+
+def find_outliers(houses: dict, item_class: dict):
+    """houses[kind]["outliers"] = [[kind of outlier, item, price now (or last seen), 7-day average sale price
+    (or usual), ratio (per mille), sold a day there, units listed at that price, the other house, its lowest,
+    last seen, suggested price to list at (empty, high)]], strongest first: by the gold at stake in a day
+    (empty: usual price x sales; high: what listing at the suggested price makes over the usual; low: the gap)."""
+    for kind, h in houses.items():
+        rows = []
+        others = {k: o for k, o in houses.items() if k != kind}
+        def elsewhere(item):
+            best = None
+            for k, o in others.items():
+                x = o["items"].get(item)
+                if x and x.get("low") and (not best or x["low"] < best[1]):
+                    best = (k, x["low"])
+            return best or (None, None)
+        for item, g in (h.get("gone") or {}).items():
+            per_day = g.get("sold_per_day") or 0
+            if per_day < EMPTY_MIN_PER_DAY or slow_consumable(item_class.get(item), g):
+                continue
+            usual = round(min(g["fair"], g.get("avg3") or g["fair"]))
+            other, other_low = elsewhere(item)
+            rows.append(["empty", item, g.get("last_low"), usual, None, round(per_day, 1), 0, other, other_low,
+                         g.get("last_seen"), usual, min(per_day, OUTLIER_VOLUME_CAP) * usual])
+        for item, s in h["items"].items():
+            avg, low, per_day = s.get("sale7d"), s.get("low"), s.get("sold_per_day") or 0
+            if not avg or not low or s["mixed"] or s.get("value_hours", 0) < OUTLIER_MIN_HOURS:
+                continue
+            if per_day < OUTLIER_MIN_PER_DAY or slow_consumable(item_class.get(item), s):
+                continue
+            ratio = low / avg
+            volume = min(per_day, OUTLIER_VOLUME_CAP)
+            if ratio >= SPIKE_RATIO:
+                sell_at = min(low - 1, round(avg * SPIKE_SELL_CAP))
+                kind_of, units, score = "high", s["units"], (sell_at - avg) * volume
+            elif ratio <= LOW_RATIO:
+                units = sum(q for p, q in h.get("by_item", {}).get(item, []) if p <= avg * LOW_RATIO)
+                kind_of, sell_at, score = "low", None, (avg - low) * max(1, min(units, volume))
+            else:
+                continue
+            other, other_low = elsewhere(item)
+            rows.append([kind_of, item, low, avg, round(ratio * 1000), round(per_day, 1), units, other, other_low,
+                         None, sell_at, score])
+        rows.sort(key=lambda r: r[-1], reverse=True)
+        h["outliers"] = [r[:-1] for r in rows[:OUTLIER_ROWS]]
 
 
 # =========================================================================== learning from results
@@ -1628,6 +1697,13 @@ def _blend(t, prior: float, k: float) -> float:
 
 # =========================================================================== consumable flips
 CONSUMABLE_CLASSES = (0, 6)         # Blizzard item classes: consumables (potions, food, scrolls...), ammunition
+CONSUMABLE_MIN_PER_DAY = 150        # consumables selling fewer a day at the house you'd sell at aren't worth trading
+
+
+def slow_consumable(item_cls, sell_stats: dict | None) -> bool:
+    """A consumable (or ammunition) selling under CONSUMABLE_MIN_PER_DAY a day, all prices, at the house you'd
+    sell at: left out of every trade list."""
+    return item_cls in CONSUMABLE_CLASSES and (not sell_stats or (sell_stats.get("sold_per_day") or 0) < CONSUMABLE_MIN_PER_DAY)
 BOARD_MARGIN = 0.95                 # buy only what leaves at least 5% after the cut
 BOARD_MIN_PROFIT = 100              # copper a day: 1s, so the list isn't cluttered with nothing
 BOARD_ROWS = 100                    # per house you buy at
@@ -1652,6 +1728,8 @@ def consumable_board(houses: dict, item_class: dict):
                 if not o:
                     o, empty = (oh.get("gone") or {}).get(item), True
                 if not o or o["mixed"] or (o["sold_per_day"] or 0) < 1 or o["sales_hours"] < MIN_SALES_HOURS:
+                    continue
+                if slow_consumable(item_class.get(item), o):
                     continue
                 resale = min(o["fair"], o.get("avg3") or o["fair"]) if empty else min(o["fair"], o["low"])
                 net = resale * (1 - ocut)
@@ -1988,6 +2066,15 @@ def write_lua(path: Path, houses: dict[str, dict], deals: dict[str, list], item_
     for kind, h in houses.items():
         out.append(f"    [{lua_str(kind)}] = {{")
         for row in h.get("consumables") or []:
+            out.append(f"      {{{', '.join(lua_val(v) for v in row)}}},")
+        out.append("    },")
+    out.append("  },")
+    # outliers[kind] = { {"empty"/"high"/"low", item, price now (or last seen), 7-day average sale price (or usual),
+    #   ratio per mille, sold a day there, units at that price, the other house, its lowest, last seen, list at} }
+    out.append("  outliers = {")
+    for kind, h in houses.items():
+        out.append(f"    [{lua_str(kind)}] = {{")
+        for row in h.get("outliers") or []:
             out.append(f"      {{{', '.join(lua_val(v) for v in row)}}},")
         out.append("    },")
     out.append("  },")
