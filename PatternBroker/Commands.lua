@@ -5,6 +5,7 @@ local function count(t) local n = 0; for _ in pairs(t) do n = n + 1 end; return 
 local record                                     -- the track record, below
 
 local function status()
+  ns.Print("Pattern Broker " .. tostring(ns.VERSION) .. ".")
   local data = PatternBroker_Official
   if type(data) == "table" and data.houses then
     for kind, house in pairs(data.houses) do

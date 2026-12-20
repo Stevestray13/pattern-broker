@@ -381,6 +381,12 @@ function ns.OutliersFor(itemID)
   return out
 end
 
+-- The addon's version, from its .toc (bumped with every change, so you can tell what's installed)
+do
+  local get = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+  ns.VERSION = get and get("PatternBroker", "Version") or "?"
+end
+
 -- How old the newest prices the addon loaded are (seconds), or nil with none. The game only reads new prices
 -- on /reload or login; play mode keeps the file on disk current, Blizzard publishes hourly.
 function ns.PricesAge()

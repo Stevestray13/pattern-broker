@@ -2829,6 +2829,30 @@ def download_addon_data(repo: str, target: Path) -> bool:
     return True
 
 
+def toc_version(text: str) -> tuple:
+    """(0, 10, 0) from a .toc's '## Version: 0.10.0' line, () when it has none."""
+    m = re.search(r"^## Version:\s*([\d.]+)", text, re.M)
+    return tuple(int(x) for x in m.group(1).split(".") if x.isdigit()) if m else ()
+
+
+def check_for_update(repo: str, addon: Path):
+    """Say so when the addon installed is older than the one on GitHub (pc\\install_update.bat updates it)."""
+    try:
+        have = toc_version((addon / "PatternBroker.toc").read_text(encoding="utf-8", errors="replace"))
+        url = f"https://raw.githubusercontent.com/{repo}/main/PatternBroker/PatternBroker.toc"
+        req = urllib.request.Request(url, headers={"User-Agent": "pattern-broker-companion"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            latest = toc_version(resp.read().decode("utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return
+    show = lambda v: ".".join(map(str, v)) or "?"
+    if have and latest and have < latest:
+        print(f"Update available: you have Pattern Broker {show(have)}, GitHub has {show(latest)}. "
+              f"Close WoW and run pc\\install_update.bat.")
+    elif have:
+        print(f"Pattern Broker {show(have)}: up to date.")
+
+
 def cmd_play(cfg):
     """While you play: keep the addon's prices current from the cloud, and send your scans to the phone app.
 
@@ -2846,6 +2870,7 @@ def cmd_play(cfg):
     seen_saves = None
     sent = {}
     print(f"Play mode: prices from github.com/{repo}, scans from your addon. Press Ctrl+C to stop.")
+    check_for_update(repo, addon)
     next_cloud = 0.0
     while True:
         try:

@@ -102,3 +102,9 @@ def test_phone_opens_what_the_pc_sealed(tmp_path):
                                     cwd=pb.HERE.parent).stdout.strip()
     assert json.loads(run("a long passphrase")) == data
     assert run("not it").startswith("ERROR wrong passphrase")
+
+
+def test_version_numbers_compare_as_numbers():
+    assert pb.toc_version("## Interface: 16001\n## Version: 0.10.0\n") == (0, 10, 0)
+    assert pb.toc_version("## Version: 0.9.0") < pb.toc_version("## Version: 0.10.0")
+    assert pb.toc_version("no version here") == ()

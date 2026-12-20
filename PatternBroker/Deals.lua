@@ -1493,7 +1493,7 @@ local function createWindow()
     title = window:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     title:SetPoint("TOP", window, "TOP", 0, -5)
   end
-  title:SetText(TAB_TITLE)
+  title:SetText(TAB_TITLE .. (ns.VERSION and ns.VERSION ~= "?" and ("  (" .. ns.VERSION .. ")") or ""))
   tinsert(UISpecialFrames, "PatternBrokerDealsWindow")      -- Escape closes it
 
   window:SetScript("OnShow", function(self) attach(self, 6, -26, -6, 4) end)
