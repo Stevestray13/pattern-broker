@@ -71,14 +71,13 @@ local VIEWS = {
     { key = "roi",      label = "Return",    width = 55,  align = "RIGHT" },
   },
   history = {
-    { key = "name",     label = "Day",       width = 120, align = "LEFT" },
+    { key = "name",     label = "Day",       width = 150, align = "LEFT" },
     { key = "spent",    label = "Spent",     width = 85,  align = "RIGHT" },
     { key = "received", label = "Received",  width = 85,  align = "RIGHT" },
     { key = "made",     label = "Profit",    width = 85,  align = "RIGHT" },
     { key = "salesN",   label = "Sales",     width = 50,  align = "RIGHT" },
     { key = "buys",     label = "Buys",      width = 45,  align = "RIGHT" },
     { key = "expired",  label = "Expired",   width = 55,  align = "RIGHT" },
-    { key = "running",  label = "Running total", width = 95, align = "RIGHT" },
   },
 }
 local VIEW_ORDER = { { "consumables", "Consumables" }, { "deals", "Deals" }, { "outliers", "Outliers" },
@@ -113,7 +112,6 @@ local HEADER_HELP = {
   salesN   = "\"Auction successful\" mails that day.",
   buys     = "Purchases that day.",
   expired  = "Your auctions that came back unsold (expired or cancelled) that day.",
-  running  = "Profit of that day and every day before it.",
   low    = "The cheapest listing to buy. For a craft: what the materials for one cost.",
   usual  = "What to sell it for. Click a row to see how it was worked out.",
   units  = "How many to buy (or craft): never more than about 2 days of sales.",
@@ -644,7 +642,6 @@ local function fillHistoryRow(row, d)
   cells.salesN:SetText(tostring(d.salesN))
   cells.buys:SetText(tostring(d.buys))
   cells.expired:SetText(d.expired > 0 and tostring(d.expired) or "-")
-  signedMoney(cells.running, d.running)
 end
 
 -- The summary line under the item and day views

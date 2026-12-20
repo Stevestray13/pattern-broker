@@ -198,8 +198,8 @@ The Deals window's **My trades** has three views (buttons at the top): **Each tr
 - **By item:** bought, average buy price, sold, average sell price after the cut, gold received, profit, units still
   held, and the return on what the sold ones cost. Click a row for days to sell, how many came back and what the
   unsold ones are worth at today's lowest price.
-- **By day:** spent, received, profit, sales, purchases, auctions that came back, and a running total, oldest day
-  at the top (tap **Day** to flip the order). Click a day for every sale and purchase on it.
+- **By day:** spent, received, profit, sales, purchases and auctions that came back, oldest day at the top (tap
+  **Day** to flip the order). Click a day for every sale and purchase on it.
 - The line at the bottom: total profit, return, the last 7 days, days to sell, sold against came back, and unsold
   stock at cost and at today's price.
 - `/pb days` and `/pb items` print the same in chat.

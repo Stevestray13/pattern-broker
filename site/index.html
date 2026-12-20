@@ -740,7 +740,7 @@ function renderHistoryDays(m) {
     + days.map(([k, spent, received, profit, sales, buys, expired, running]) => `<div class="card" style="cursor:default">
       <div class="line"><div class="name">${esc(label(k))}</div><div class="big"><span class="${profit < 0 ? "bad" : profit > 0 ? "good" : "sub"}">${profit ? signed(profit) : "–"}</span></div></div>
       <div class="sub">Spent ${money(spent)} · received ${money(received)} · ${sales} sale${sales === 1 ? "" : "s"} · ${buys} purchase${buys === 1 ? "" : "s"}`
-      + (expired ? ` · ${expired} came back` : "") + `<br>Running total ${signed(running)}</div></div>`).join(""));
+      + (expired ? ` · ${expired} came back` : "") + `</div></div>`).join(""));
 }
 
 const SOLD_MODES = [["recent", "Recent sales"], ["items", "By item"], ["days", "By day"]];

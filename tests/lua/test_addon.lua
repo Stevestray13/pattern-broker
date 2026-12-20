@@ -149,7 +149,6 @@ wow.check("By day lists days by date, oldest first, not by their names", functio
   local order = {}
   for _, r in ipairs(ns.DealRows()) do order[#order + 1] = r.key end
   assert(table.concat(order, " ") == "2026-12-14 2026-12-17 2026-12-18 2026-12-19", table.concat(order, " "))
-  assert(ns.DealRows()[4].running == 4 * 950, "running total grows down the list")
 end)
 
 wow.check("Weekend and Floors are gone", function()
