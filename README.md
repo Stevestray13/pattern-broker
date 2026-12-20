@@ -198,8 +198,8 @@ The Deals window's **My trades** has three views (buttons at the top): **Each tr
 - **By item:** bought, average buy price, sold, average sell price after the cut, gold received, profit, units still
   held, and the return on what the sold ones cost. Click a row for days to sell, how many came back and what the
   unsold ones are worth at today's lowest price.
-- **By day:** spent, received, profit, sales, purchases, auctions that came back, and a running total. Click a day
-  for every sale and purchase on it.
+- **By day:** spent, received, profit, sales, purchases, auctions that came back, and a running total, oldest day
+  at the top (tap **Day** to flip the order). Click a day for every sale and purchase on it.
 - The line at the bottom: total profit, return, the last 7 days, days to sell, sold against came back, and unsold
   stock at cost and at today's price.
 - `/pb days` and `/pb items` print the same in chat.
@@ -227,7 +227,6 @@ updates the companion, keeping your settings, prices and history. Close WoW firs
 | 6 watched hours | Sell-rate estimates |
 | 3 days, with 6 watched hours | Deals (strict at first; confidence grows with history) |
 | 3–14 days | Rising and falling items |
-| A weekend with weekdays on both sides | Weekend view: which items are dearer or cheaper at the weekend |
 | 14 days or more | Best day to buy and sell each item (needs two nearly full days of each weekday) |
 
 An hour is "watched" when there is a snapshot both before and after it. Hours when the PC is off aren't watched:
@@ -249,19 +248,6 @@ the prices are simply missing, and sales in those hours count as none.
   isn't known, and mail you take before the addon sees it isn't logged. `/pb sales` shows those times as "seen".
 - WoW Forever has no realm names, so prices are kept per server number from your character's ID.
 - Blackwater (the goblin-town auction house) takes 15% of a sale instead of 5%; deal profits allow for that.
-
-## Weekend vs weekdays
-
-`/pb weekend` (or the Weekend button in the Deals window) shows how prices, units listed and sales change at the
-weekend; item tooltips show it too. On the PC, `python pattern_broker_companion.py weekend` prints a report.
-
-- The weekend is Saturday and Sunday in EU server time (Central European Time), whatever your PC's clock says.
-- Each weekend is compared with the weekdays just before and after it, and only at the same hours of the day,
-  so a price that is rising or falling anyway, or a PC that runs at different hours on weekdays, doesn't skew it.
-- Only steady items with at least 20 units listed are compared; random-suffix gear is left out.
-- Until a weekend has weekdays on both sides, only an overall figure is shown, marked as an early look. An item
-  with "every" in the Weekends column went the same way on every weekend seen; one weekend is not a pattern.
-- Sales are compared only from hours the companion watched, so leave it running at the weekend.
 
 ## The deal finder
 
@@ -397,22 +383,6 @@ at least 2 a day, the app still knows it: the tooltip says "none listed", with i
 when-to-list advice stays. A trip to that house is still suggested, priced at its usual price (no higher than the
 last 3 days' average), for half a day of its sales, since others relist before long. Its reason starts "None
 listed at Blackwater right now: yours would set the price."
-
-## Price floors
-
-`/pb floors` (or the Floors button in the Deals window) lists items with a price floor: a price where far more units
-are listed than just above it, e.g. 3,000 at 9s 99c with a few dozen cheaper and little more until 20s. Tooltips
-show it too. On the PC, `python pattern_broker_companion.py floors` prints a report.
-
-- **Floor**: the price (within 1%) with the most units. It needs at least 50 units and a quarter of everything
-  listed, more than all the cheaper units together, and no more than half as much again within 20% above it.
-- **Then / Jump**: the next price where real stock sits (5% of the floor's units). If the floor is bought out,
-  that becomes the lowest price.
-- **Clears in**: how long today's sales would take to use up the floor and everything cheaper. A short time with
-  a big jump behind it is shown in yellow: the price could rise soon, unless sellers keep restocking.
-- **Flip**: buy what is listed at least 5% under the floor and relist 1c under it. It's only shown when the floor
-  is not above the usual price and those units sell in about 2 days. Someone can still undercut you.
-- It uses the latest hourly data only, so a floor can be gone by the time you look.
 
 ## Prefer to run it on your PC instead?
 The `companion` folder is the PC-only version from 0.1: see the comments at the top of

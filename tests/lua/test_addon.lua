@@ -50,7 +50,7 @@ end)
 
 wow.check("the deals window opens on every view", function()
   ns.ToggleDealsWindow()
-  for _, view in ipairs({ "consumables", "deals", "outliers", "weekend", "floors", "trades" }) do ns.ShowView(view) end
+  for _, view in ipairs({ "consumables", "deals", "outliers", "trades" }) do ns.ShowView(view) end
 end)
 
 wow.check("a full scan (also Auctionator's) is saved with its price levels", function()
@@ -134,6 +134,31 @@ wow.check("sales history: by item and by day, from trades and the mailbox", func
   local s = ns.TradeSummary()
   assert(s.profit == 304500 and s.best.item == 15751 and s.expired == 1 and s.held == 11, "summary")
   assert(s.byHouse.Horde == 161500 + 399000, "all sold at Horde")
+end)
+
+wow.check("By day lists days by date, oldest first, not by their names", function()
+  local DAY = 86400
+  ns.db.trades = {}
+  ns.db.sales = {}
+  -- Mon 14, Thu 17, Fri 18, Sat 19 Dec: by name they'd go Fri, Mon, Sat, Thu
+  for _, d in ipairs({ 18, 14, 19, 17 }) do
+    local t = os.time({ year = 2026, month = 12, day = d, hour = 12 })
+    ns.db.sales[#ns.db.sales + 1] = { kind = "sold", t = t, item = "Linen Cloth", id = 2589, qty = 1, amount = 1000, cut = 50 }
+  end
+  ns.ShowView("history")
+  local order = {}
+  for _, r in ipairs(ns.DealRows()) do order[#order + 1] = r.key end
+  assert(table.concat(order, " ") == "2026-12-14 2026-12-17 2026-12-18 2026-12-19", table.concat(order, " "))
+  assert(ns.DealRows()[4].running == 4 * 950, "running total grows down the list")
+end)
+
+wow.check("Weekend and Floors are gone", function()
+  ns.ShowView("weekend")
+  assert(ns.DealRows()[1] == nil or ns.DealRows()[1].key, "no weekend view")
+  wow.prints = {}
+  SlashCmdList.PATTERNBROKER("help")
+  local text = table.concat(wow.prints, "\n")
+  assert(not text:find("/pb weekend") and not text:find("/pb floors"), text)
 end)
 
 wow.check("/pb days and /pb items print the history", function()

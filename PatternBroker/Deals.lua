@@ -1,4 +1,4 @@
--- Pattern Broker: the Deals and Weekend lists, shown in two places:
+-- Pattern Broker: the Deals window (consumables, deals, outliers and your trades), shown in two places:
 --   * a Deals tab at the bottom of the auction house window, added through LibAHTab (the shared
 --     tab library Auctionator uses) so it sits in the same row as Auctionator's tabs;
 --   * a movable window you can open anywhere with /pb deals or the minimap button.
@@ -36,25 +36,6 @@ local VIEWS = {
     { key = "qty",       label = "Units",     width = 55,  align = "RIGHT" },
     { key = "dayProfit", label = "Profit",    width = 80,  align = "RIGHT" },
     { key = "cconf",     label = "Conf",      width = 30,  align = "RIGHT" },
-  },
-  weekend = {
-    { key = "name",     label = "Item",     width = 200, align = "LEFT" },
-    { key = "wdPrice",  label = "Weekdays", width = 90,  align = "RIGHT" },
-    { key = "wePrice",  label = "Weekend",  width = 90,  align = "RIGHT" },
-    { key = "change",   label = "Price",    width = 70,  align = "RIGHT" },
-    { key = "supply",   label = "Listed",   width = 70,  align = "RIGHT" },
-    { key = "sales",    label = "Sales",    width = 70,  align = "RIGHT" },
-    { key = "weekends", label = "Weekends", width = 65,  align = "RIGHT" },      -- every view 655 wide
-  },
-  floors = {
-    { key = "name",      label = "Item",      width = 165, align = "LEFT" },
-    { key = "price",     label = "Floor",     width = 75,  align = "RIGHT" },
-    { key = "units",     label = "At floor",  width = 55,  align = "RIGHT" },
-    { key = "inFront",   label = "Cheaper",   width = 55,  align = "RIGHT" },
-    { key = "nextPrice", label = "Then",      width = 80,  align = "RIGHT" },
-    { key = "gap",       label = "Jump",      width = 50,  align = "RIGHT" },
-    { key = "clearDays", label = "Clears in", width = 75,  align = "RIGHT" },
-    { key = "flip",      label = "Flip",      width = 100, align = "RIGHT" },
   },
   trades = {
     { key = "name",     label = "Item",      width = 160, align = "LEFT" },
@@ -101,7 +82,7 @@ local VIEWS = {
   },
 }
 local VIEW_ORDER = { { "consumables", "Consumables" }, { "deals", "Deals" }, { "outliers", "Outliers" },
-                     { "weekend", "Weekend" }, { "floors", "Floors" }, { "trades", "My trades" } }
+                     { "trades", "My trades" } }
 -- the three ways to look at your trades, switched with small buttons at the top while one of them is open
 local TRADE_VIEWS = { { "trades", "Each trade" }, { "items", "By item" }, { "history", "By day" } }
 local IS_TRADE_VIEW = { trades = true, items = true, history = true }
@@ -109,10 +90,10 @@ local ALL_VIEWS = {}                                 -- every view, for the rows
 for _, v in ipairs(VIEW_ORDER) do ALL_VIEWS[#ALL_VIEWS + 1] = v end
 ALL_VIEWS[#ALL_VIEWS + 1] = { "items" }
 ALL_VIEWS[#ALL_VIEWS + 1] = { "history" }
-local VIEW_WIDTH = { consumables = 86, deals = 52, outliers = 64, weekend = 64, floors = 52, trades = 72 }
-local DEFAULT_SORT = { deals = { "rank", false }, weekend = { "change", true }, floors = { "clearDays", false },
+local VIEW_WIDTH = { consumables = 90, deals = 60, outliers = 70, trades = 80 }
+local DEFAULT_SORT = { deals = { "rank", false },
                        trades = { "t", true }, consumables = { "dayProfit", true },
-                       items = { "made", true }, history = { "key", true }, outliers = { "rank", false } }
+                       items = { "made", true }, history = { "name", false }, outliers = { "rank", false } }
 
 local HEADER_HELP = {
   what     = "Empty: none listed here, though it usually sells 100+ a day. High: the lowest is 1.5x or more what it "
@@ -141,22 +122,6 @@ local HEADER_HELP = {
         .. "watched, and how sure the reason is.",
   why    = "The main reason it is listed; +2 means two more reasons agree. Click a row for all the reasons. "
         .. "Green: very high volume (1,000+ sell a day at the price). Gold: high volume (100+ a day).",
-  wdPrice  = "Usual price on the weekdays around the latest weekend, at the same hours of the day.",
-  wePrice  = "Usual price on the latest weekend (Saturday and Sunday, server time).",
-  change   = "How much dearer (+) or cheaper (-) at the weekend than on the weekdays around it, "
-          .. "the middle value over all weekends seen.",
-  supply   = "How many more (+) or fewer (-) units are listed at the weekend.",
-  sales    = "How much faster (+) or slower (-) it sells at the weekend, from hours the companion watched.",
-  weekends = "Weekends compared. \"every\": it went the same way every weekend.",
-  price     = "The floor: the price (within 1%) where far more units are listed than just above it.",
-  inFront   = "Units listed cheaper than the floor. They sell first.",
-  nextPrice = "The next price up where real stock sits (5% of the floor's units). "
-           .. "If the floor is bought out, this becomes the lowest price.",
-  gap       = "How far the price would jump if the floor were bought out.",
-  clearDays = "How long sales would take to use up the floor and everything cheaper, at today's rate. "
-           .. "Short times mean the price can jump soon, unless sellers keep restocking.",
-  flip      = "Profit if you buy everything at least 5% under the floor and relist it 1c under the floor, "
-           .. "after the auction house cut. Only shown when that sells in about 2 days.",
   bought    = "Units you bought.",
   paid      = "What you paid for each.",
   soldN     = "Units sold so far, from your auction mail.",
@@ -219,45 +184,6 @@ local function itemInfo(id, fallbackName)
   local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id))
     or (GetItemIcon and GetItemIcon(id))
   return name or fallbackName, quality, icon
-end
-
--- Weekend view: every item the companion could compare. Names load as rows come into view.
-local function loadWeekend()
-  wipe(deals)
-  local data = official()
-  local w = data and type(data.weekend) == "table" and data.weekend[kind]
-  local i = 0
-  for id in pairs(w and w.items or {}) do
-    local we = ns.Weekend(id, kind)
-    if we and we.change then
-      i = i + 1
-      local name, quality, icon = itemInfo(id)
-      deals[#deals + 1] = {
-        rank = i, id = id, name = name or ("item " .. id), named = name ~= nil, quality = quality, icon = icon,
-        wdPrice = we.weekdayPrice or 0, wePrice = we.weekendPrice or 0, change = we.change,
-        supply = we.supply, sales = we.sales, weekends = we.weekends or 0, consistent = we.consistent,
-      }
-    end
-  end
-  return false
-end
-
--- Floors view: every item with a clear floor. Names load as rows come into view.
-local function loadFloors()
-  wipe(deals)
-  local data = official()
-  local f = data and type(data.floors) == "table" and data.floors[kind]
-  local i = 0
-  for id in pairs(f or {}) do
-    local fl = ns.Floor(id, kind)
-    if fl then
-      i = i + 1
-      local name, quality, icon = itemInfo(id)
-      fl.rank, fl.id, fl.name, fl.named, fl.quality, fl.icon = i, id, name or ("item " .. id), name ~= nil, quality, icon
-      deals[#deals + 1] = fl
-    end
-  end
-  return false
 end
 
 -- My trades view: every trade, from any auction house, newest first
@@ -464,8 +390,6 @@ end
 
 local function loadDeals()
   if view == "consumables" then return loadConsumables() end
-  if view == "weekend" then return loadWeekend() end
-  if view == "floors" then return loadFloors() end
   if view == "trades" then return loadTrades() end
   if view == "items" then return loadItems() end
   if view == "outliers" then return loadOutliers() end
@@ -545,7 +469,9 @@ end
 local function sortDeals()
   table.sort(deals, function(a, b)
     local x, y = a[sortKey], b[sortKey]
-    if sortKey == "name" then
+    if sortKey == "name" and view == "history" then
+      x, y = a.key, b.key                              -- days by date ("2026-12-19"), not by their names
+    elseif sortKey == "name" then
       x, y = x:lower(), y:lower()
     elseif x == nil or y == nil then                   -- no figure: always last
       if x == y then return a.rank < b.rank end
@@ -643,38 +569,6 @@ local function confColor(c)
   if c >= 70 then return 0.3, 1, 0.3 end
   if c >= 40 then return 1, 0.82, 0 end
   return 0.6, 0.6, 0.6
-end
-
-local function changeColor(fs, v)
-  if v and v >= 0.05 then fs:SetTextColor(0.3, 1, 0.3)
-  elseif v and v <= -0.05 then fs:SetTextColor(1, 0.45, 0.35)
-  else fs:SetTextColor(1, 1, 1) end
-end
-
-local function fillWeekendRow(row, d)
-  local cells = row.cells.weekend
-  cells.wdPrice:SetText(ns.Money(d.wdPrice))
-  cells.wePrice:SetText(ns.Money(d.wePrice))
-  cells.change:SetText(ns.Percent(d.change)); changeColor(cells.change, d.change)
-  cells.supply:SetText(ns.Percent(d.supply))
-  cells.sales:SetText(ns.Percent(d.sales)); changeColor(cells.sales, d.sales)
-  cells.weekends:SetText(d.consistent and (d.weekends .. ", every") or tostring(d.weekends))
-end
-
-local function fillFloorRow(row, d)
-  local cells = row.cells.floors
-  cells.price:SetText(ns.Money(d.price))
-  cells.units:SetText(tostring(d.units))
-  cells.inFront:SetText(tostring(d.inFront))
-  cells.nextPrice:SetText(d.nextPrice and ns.Money(d.nextPrice) or "none")
-  cells.gap:SetText(ns.Percent(d.gap))
-  cells.clearDays:SetText(ns.ClearsIn(d.clearDays))
-  if d.clearDays and d.clearDays <= 1 and (not d.gap or d.gap >= 0.15) then
-    cells.clearDays:SetTextColor(1, 0.82, 0)            -- could jump soon
-  else
-    cells.clearDays:SetTextColor(1, 1, 1)
-  end
-  cells.flip:SetText(d.flip and ns.Money(d.flip) or "-")
 end
 
 local function perDayText(v)
@@ -786,14 +680,6 @@ local function tradesTotals()
     all.held, ns.Money(all.heldCost))
 end
 
-local function weekendStatus()
-  local ix = ns.WeekendIndex(kind)
-  if not ix then return string.format("%s auction house - no weekend compared yet", kind) end
-  local early = ix.oneSided and ", early look" or ix.weekends < 2 and ", 1 weekend so far" or ""
-  return string.format("Weekend at %s: prices %s, listed %s, sales %s (%d items%s)", kind,
-    ns.Percent(ix.change), ns.Percent(ix.supply), ns.Percent(ix.sales), ix.items, early)
-end
-
 local function update()
   if not panel or not panel:IsVisible() then return end
   local n = #deals
@@ -803,7 +689,7 @@ local function update()
   for i = 1, NUM_ROWS do
     local row, d = rows[i], deals[i + offset]
     row.deal = d
-    if d and not d.named then                          -- weekend rows load their names when seen
+    if d and not d.named then                          -- rows load their names when seen
       local name, quality, icon = itemInfo(d.id)
       if name then d.name, d.named, d.quality, d.icon = name, true, quality, icon or d.icon
       elseif C_Item and C_Item.RequestLoadItemDataByID then
@@ -820,8 +706,6 @@ local function update()
     else
       row:Hide()
     end
-    if d and view == "weekend" then fillWeekendRow(row, d) end
-    if d and view == "floors" then fillFloorRow(row, d) end
     if d and view == "trades" then fillTradeRow(row, d) end
     if d and view == "items" then fillItemRow(row, d) end
     if d and view == "outliers" then fillOutlierRow(row, d) end
@@ -869,18 +753,6 @@ local function update()
     panel.totals:SetText(tradesTotals())
     panel.empty:SetText(n > 0 and "" or "No trades yet.\nWhen you buy at the auction house, the purchase is tracked here "
       .. "until it sells.\nBought something the addon didn't see? Right-click it in the Deals list.")
-  elseif house and view == "weekend" then
-    panel.status:SetText(weekendStatus())
-    local ix = ns.WeekendIndex(kind)
-    panel.empty:SetText(n > 0 and "" or ((ix and ix.oneSided and
-        "So far there are only weekdays on one side of a weekend, so the overall figure above is an early look.\n" or
-        "No weekend has been compared yet.\n")
-      .. "Items are listed once the companion has seen a weekend and weekdays both before and after it,\n"
-      .. "at matching hours of the day. Only steady items with at least 20 units listed are used."))
-  elseif house and view == "floors" then
-    panel.status:SetText(string.format("Floors at %s - %d item%s - prices from %s", kind, n, n == 1 and "" or "s", age))
-    panel.empty:SetText(n > 0 and "" or "No price floors in the latest data.\n"
-      .. "Start the companion (start_companion.bat), then type /reload.")
   elseif not house then
     panel.status:SetText("No price data loaded")
     panel.empty:SetText("No price data yet.\nStart the companion (start_companion.bat), then type /reload.")
@@ -969,7 +841,7 @@ local function queueRefresh()
   C_Timer.After(0.5, function()
     refreshQueued = false
     if panel and panel:IsVisible() and waitingForNames then
-      if view == "weekend" then waitingForNames = false; update() else refresh() end
+      refresh()
     end
   end)
 end
@@ -1402,6 +1274,7 @@ local function createPanel()
 end
 
 function ns.RefreshDeals() if panel and panel:IsVisible() then refresh() end end
+function ns.DealRows() return deals end                -- the rows of the open view, in order (for the tests)
 
 -- Right-click a deal: "I bought this"; right-click a trade: stop tracking it
 if StaticPopupDialogs then
@@ -1437,7 +1310,7 @@ if StaticPopupDialogs then
   }
 end
 
--- Switches between the Deals and Weekend lists
+-- Switches between the Deals window's views
 function ns.SetDealsView(name)
   if not VIEWS[name] then return end
   view = name
@@ -1462,7 +1335,6 @@ function ns.ShowView(name)
   ns.SetDealsView(name)
   if window and not (panel and panel:IsVisible()) then window:Show() end
 end
-function ns.ShowWeekend() ns.ShowView("weekend") end
 
 -- Moves the one panel into a host frame (the AH tab or the window).
 local function attach(host, left, top, right, bottom)
