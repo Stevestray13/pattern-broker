@@ -6,3 +6,5 @@ site_out/
 *.sqlite.xz
 seed_merged
 history/
+node_modules/
+.pytest_cache/
