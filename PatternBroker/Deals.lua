@@ -911,6 +911,10 @@ local function update()
   else
     panel.status:SetPoint("LEFT", panel.lastViewButton, "RIGHT", 10, 0)
   end
+  -- stop short of the auction house buttons on the right: a long status ends in "..." instead of overlapping
+  panel.status:SetPoint("RIGHT", panel, "RIGHT", -195, 0)
+  panel.status:SetJustifyH("LEFT")
+  if panel.status.SetWordWrap then panel.status:SetWordWrap(false) end
   local age = ns.PricesAge()
   if panel.reload then panel.reload:SetShown(view == "deals" and age ~= nil and age > ns.STALE_AFTER) end
   if panel.hint then panel.hint:SetShown(not IS_TRADE_VIEW[view]) end   -- the totals line needs the whole width

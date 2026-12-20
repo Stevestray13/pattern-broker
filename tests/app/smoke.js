@@ -11,10 +11,10 @@ const data = {
   labels: { class: { 0: "Consumable", 7: "Trade Goods" }, sub: { "0.1": "Potion", "7.5": "Cloth" }, slot: {} },
   houses: {
     Horde: { id: 114, snapshot: now - 600, items: {
-      2589: [500, 520, 600, 510, 505, 34, null, null, [5, 5, 6], 2, 1000, 500, 505, 500, now - 3600],
-      13445: [1100, 1150, 40, 1200, 1200, 300, null, null, [11, 12], 12, 13200, 1150, 1180, 1100, now - 600] } },
+      2589: [500, 520, 600, 510, 505, 34, null, null, [5, 5, 6], 2, 1000, null, 505, 500, 500, now - 3600],
+      13445: [1100, 1150, 40, 1200, 1200, 300, null, null, [11, 12], 12, 13200, null, 1180, 1150, 1100, now - 600] } },
     Blackwater: { id: 117, snapshot: now - 600, items: {
-      2589: [900, 950, 12, 940, 950, 180, null, null, [9, 9], 12, 11520, 930, 945, 960, now - 2400] } },
+      2589: [900, 950, 12, 940, 950, 180, null, null, [9, 9, 10], 12, 11520, null, 930, 945, 960, now - 2400] } },
   },
   deals: { Horde: [[2589, 500, 900, 6, 2400, 58, "Sell at Blackwater (quick)", ["Why"], "Blackwater", 288, 268416]] },
   consumables: [],
@@ -49,7 +49,7 @@ const data = {
   for (const tab of tabs) {
     await p.click(`[data-tab="${tab}"]`);
     await p.waitForTimeout(150);
-    const chips = await p.$$("#main .chips .pill");
+    const chips = await p.$$("#main .chips .pill");   // group chips (Market, Me) and the views' own chips
     for (let i = 0; i < chips.length; i++) {
       const all = await p.$$("#main .chips .pill");
       if (all[i]) { await all[i].click(); await p.waitForTimeout(80); }

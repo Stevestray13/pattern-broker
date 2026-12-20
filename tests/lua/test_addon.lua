@@ -34,6 +34,20 @@ wow.check("tooltip shows both houses, sales and the flip", function()
   assert(text:find("Outlier: high at Blackwater"), text)
 end)
 
+wow.check("the tooltip is short by default, everything with Shift", function()
+  local all = ns.TooltipLines(2589)
+  local short, hidden = ns.ShortTooltipLines(all, false)
+  local labels = {}
+  for _, l in ipairs(short) do labels[#labels + 1] = l[1] end
+  local text = table.concat(labels, " | ")
+  assert(hidden > 0 and #short + hidden == #all, "some lines hidden")
+  assert(text:find("Horde lowest") and text:find("Blackwater lowest") and text:find("Sold per day"), text)
+  assert(text:find("Flip: buy at") and text:find("Outlier"), text)
+  assert(not text:find("Sold last hour") and not text:find("Avg sale price"), text)
+  local full = ns.ShortTooltipLines(all, true)
+  assert(#full == #all, "Shift shows everything")
+end)
+
 wow.check("the deals window opens on every view", function()
   ns.ToggleDealsWindow()
   for _, view in ipairs({ "consumables", "deals", "outliers", "weekend", "floors", "trades" }) do ns.ShowView(view) end

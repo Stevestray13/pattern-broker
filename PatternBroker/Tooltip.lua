@@ -51,10 +51,10 @@ function ns.TooltipLines(itemID)
     if gone and (not l or (l.t or 0) <= snap) then
       lines[#lines + 1] = { string.format("%s: none listed (%s)", k, ns.Ago(snap)),
         string.format("last %s (%s)  ·  usual %s", ns.Money(gone.lastLow or 0), ns.Ago(gone.lastSeen),
-          ns.Money(gone.usual or 0)) }
+          ns.Money(gone.usual or 0)), core = true }
     elseif l then
       lines[#lines + 1] = { string.format("%s lowest (%s%s)", k, l.mine and "your scan, " or "", ns.Ago(l.t)),
-        string.format("%s  (%d up)", ns.Money(l.low), l.units or 0) }
+        string.format("%s  (%d up)", ns.Money(l.low), l.units or 0), core = true }
     end
   end
   -- sales in the last hour at each house: units, and what they were listed at in total
@@ -63,7 +63,7 @@ function ns.TooltipLines(itemID)
   end
   if (off and off.soldPerDay) or (bw and bw.soldPerDay) then
     lines[#lines + 1] = { "Sold per day (estimate)", string.format("%s %s  ·  Blackwater %s", kind,
-      perDay(off and off.soldPerDay), perDay(bw and bw.soldPerDay)) }
+      perDay(off and off.soldPerDay), perDay(bw and bw.soldPerDay)), core = true }
   end
   -- when to list it, at each house where it reliably goes thin
   for _, k in ipairs({ kind, "Blackwater" }) do
@@ -86,9 +86,9 @@ function ns.TooltipLines(itemID)
     lines[#lines + 1] = { "Last sale seen", both("lastSale", function(o)
       return ns.Money(o.lastSale) .. " (" .. ns.Ago(o.lastSaleAt) .. ")" end) }
     lines[#lines + 1] = { string.format("Flip: buy at %s, sell at %s", buyAt, d[10]),
-      string.format("+%s on %d", ns.Money(d[6]), d[5]) }
+      string.format("+%s on %d", ns.Money(d[6]), d[5]), core = true }
     lines[#lines + 1] = { string.format("  %s to %s each", ns.Money(d[3]), ns.Money(d[4])),
-      string.format("%s a day sell there at that price (%s)", perDay(d[11]), ns.Money(d[12] or 0)) }
+      string.format("%s a day sell there at that price (%s)", perDay(d[11]), ns.Money(d[12] or 0)), core = true }
     local vol = ns.VolumeOf and ns.VolumeOf(tonumber(d[11]) or 0)
     if vol then lines[#lines + 1] = { "  " .. vol.label, "ranks higher in the deals list" } end
   end
@@ -96,13 +96,13 @@ function ns.TooltipLines(itemID)
     local house, what, now, usual, ratio, perDay, listAt = unpack(o)
     if what == "empty" then
       lines[#lines + 1] = { "Outlier: none at " .. house, string.format("sells ~%s a day at %s", perDay >= 10 and
-        string.format("%d", math.floor(perDay + 0.5)) or string.format("%.1f", perDay), ns.Money(usual)) }
+        string.format("%d", math.floor(perDay + 0.5)) or string.format("%.1f", perDay), ns.Money(usual)), core = true }
     elseif what == "high" then
       lines[#lines + 1] = { "Outlier: high at " .. house, string.format("%.1fx usual %s: list ~%s", ratio, ns.Money(usual),
-        ns.Money(listAt or usual)) }
+        ns.Money(listAt or usual)), core = true }
     else
       lines[#lines + 1] = { "Outlier: low at " .. house, string.format("%d%% of usual %s: buy chance",
-        math.floor(ratio * 100 + 0.5), ns.Money(usual)) }
+        math.floor(ratio * 100 + 0.5), ns.Money(usual)), core = true }
     end
   end
   local sales = ns.SalesStats(itemID, ns.ItemName(itemID))
@@ -115,19 +115,42 @@ function ns.TooltipLines(itemID)
   return lines
 end
 
+-- The core lines only (both houses' price and age, sales a day, the flip, outliers), the rest while Shift is
+-- held: a short tooltip by default, everything when you want it
+function ns.ShortTooltipLines(lines, full)
+  if full then return lines, 0 end
+  local out, hidden = {}, 0
+  for _, l in ipairs(lines) do
+    if l.core then out[#out + 1] = l else hidden = hidden + 1 end
+  end
+  return out, hidden
+end
+
 local function addTo(tooltip, itemID)
   if not tooltip or not itemID or not ns.db then return end
   if tooltip.pbShownFor == itemID then return end
-  local lines = ns.TooltipLines(itemID)
-  if #lines == 0 then return end
+  local all = ns.TooltipLines(itemID)
+  if #all == 0 then return end
+  local lines, hidden = ns.ShortTooltipLines(all, IsShiftKeyDown and IsShiftKeyDown())
   tooltip.pbShownFor = itemID
   tooltip:AddLine(" ")
   tooltip:AddLine(HEAD)
   for _, l in ipairs(lines) do
     tooltip:AddDoubleLine(l[1], l[2], GREY, GREY, GREY, WHITE, WHITE, WHITE)
   end
+  if hidden > 0 then tooltip:AddLine(string.format("Hold Shift for %d more", hidden), 0.5, 0.5, 0.5) end
   tooltip:Show()
 end
+
+-- Pressing or letting go of Shift over an item: show it again, with or without the extra lines
+local shiftWatch = CreateFrame("Frame")
+shiftWatch:SetScript("OnEvent", function(_, _, key)
+  if key ~= "LSHIFT" and key ~= "RSHIFT" then return end
+  if not GameTooltip or not GameTooltip:IsShown() or not GameTooltip.GetOwner then return end
+  local owner = GameTooltip:GetOwner()
+  local enter = owner and owner.GetScript and owner:GetScript("OnEnter")
+  if enter and GameTooltip.pbShownFor then pcall(enter, owner) end
+end)
 
 local function idFromLink(link)
   return link and tonumber(link:match("item:(%d+)"))
@@ -152,4 +175,5 @@ ns.OnReady(function()
   for _, tt in ipairs({ GameTooltip, ItemRefTooltip }) do
     if tt then tt:HookScript("OnTooltipCleared", clearMark) end
   end
+  pcall(shiftWatch.RegisterEvent, shiftWatch, "MODIFIER_STATE_CHANGED")
 end)

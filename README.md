@@ -3,7 +3,7 @@
 - **Phone app**: deals, rising and falling prices, item charts and your watchlist, on iPhone or Android.
 - **Phone alerts**: a notification when a watched item drops under your target or a good deal appears.
 - **Cloud updater**: GitHub downloads Blizzard's official prices every hour for free, so your PC can stay off.
-- **In-game addon**: prices on tooltips, a Deals window (`/pb deals`, the minimap button or the auction house tab),
+- **In-game addon**: prices on tooltips (the core lines; hold **Shift** for the rest), a Deals window (`/pb deals`, the minimap button or the auction house tab),
   and your own sales from the mailbox. Tooltips show the newest lowest price at your faction's auction house and
   at Blackwater (with how old each is), units sold in the last hour at each (and what they were listed at), sold
   per day, and the flip if there is one.
@@ -11,8 +11,15 @@
   enough sells at the higher price. Ranked by expected profit, which is capped at a day of proven sales there.
 - **Your own full scans**: a full scan in game (Auctionator's Full Scan button or `/pb scan`) updates tooltips at
   once, and the phone app within a minute of `/reload` (with play mode running, step I).
-- **Phone app**: Flips (both directions, ranked), Sales (per day and last hour at each house, side by side) and
-  Browse: like the auction house, by type and subtype (Armor › Leather…), slot, level range and rarity, with
+- **Phone app**, four tabs:
+  - **Now:** what to act on at a glance: how fresh each house's prices are (green, amber, red), what sold since
+    you last looked, your auctions that need relisting, the best flips and the outliers.
+  - **Flips:** Consumables, All flips and Outliers.
+  - **Market:** Browse and Sales (per day and last hour at each house, side by side).
+  - **Me:** Listed (your auctions) and Sold (recent sales, and your history by item and by day).
+  Tap any item for Horde and Blackwater side by side: lowest, listed, average sale price over 24 hours and
+  7 days, last sale, sold a day and last hour, with both houses on one price chart.
+  Browse works like the auction house, by type and subtype (Armor › Leather…), slot, level range and rarity, with
   names coloured by rarity and sorting by price, level, name or sales. The cloud downloads the item details
   from Blizzard once every two weeks (about 18,000 items in a minute). Items Blizzard has no details for are
   under "Other".
@@ -152,13 +159,13 @@ With play mode running, the addon notes your own auctions at the auction house (
 play mode sends them with your scan after `/reload`. Every hour the cloud checks them against Blizzard's data:
 gone before its time is up = bought, and your phone gets an ntfy alert ("Sold: …", or "Sold 8: …" when part of a
 stack goes); gone at its end time = expired. Cancelling at the auction house is noted, so it isn't reported as a
-sale (cancel elsewhere and play mode won't know). The app's **Mine** tab lists them. Alerts come up to about an
+sale (cancel elsewhere and play mode won't know). The app's **Me › Listed** lists them. Alerts come up to about an
 hour after the sale, when Blizzard publishes the next snapshot; the "Auction successful" mail stays the proof.
 Your auctions are in the public repository's data, like the prices.
 
 **Undercut check:** for each auction of yours that is up, the cloud counts the units listed cheaper than yours at
 that house and compares them with how many sell there a day. When more are ahead of yours than sell in a day,
-the Mine tab says **Relist**, with a price that leaves at most a day's sales ahead of you, and your phone gets one
+**Me › Listed** (and the Now screen) says **Relist**, with a price that leaves at most a day's sales ahead of you, and your phone gets one
 alert for it (cancelling loses the deposit, so check it's worth it).
 
 ### Always the newest prices in game
@@ -197,7 +204,7 @@ The Deals window's **My trades** has three views (buttons at the top): **Each tr
   stock at cost and at today's price.
 - `/pb days` and `/pb items` print the same in chat.
 
-**On the phone** (Sold tab: Recent sales / By item / By day, with a profit-per-day chart): set `passphrase =` under
+**On the phone** (Me › Sold: Recent sales / By item / By day, with a profit-per-day chart): set `passphrase =` under
 `[cloud]` in `companion\config.ini`. Play mode then sends the same figures sealed with it (the site is public, so
 nobody can read them without the passphrase); the phone asks for it once and keeps it on the phone. Without a
 passphrase the history stays on your PC.

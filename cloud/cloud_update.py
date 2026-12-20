@@ -403,7 +403,7 @@ def write_app_data(db, houses: dict, deals: dict, item_names: dict, watchlist: l
         for item, s in h["items"].items():
             items[item] = [s["low"], s["market"], s["units"], s["avg14"], s["avg3"], s["sold_per_day"],
                            s["sell_day"], s["buy_day"], s["spark"], s.get("sold_hour"), s.get("sold_hour_value"),
-                           s.get("timing")]
+                           s.get("timing"), s.get("sale24"), s.get("sale7d"), s.get("last_sale"), s.get("last_sale_ts")]
             used.add(item)
         sold_out = {item: [g["last_seen"], g["last_low"], g["fair"], g.get("timing")]
                     for item, g in (h.get("gone") or {}).items()}
