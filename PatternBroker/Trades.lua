@@ -11,6 +11,7 @@ local ADDON, ns = ...
 
 local frame = CreateFrame("Frame")
 local DAY = 86400
+local SAME_PURCHASE = 300    -- seconds: "Auction won" mails this close to a purchase that was seen belong to it
 local HOLD_DAYS = 14          -- after this a trade with units left counts as "still holding"
 
 local function trades() return ns.db.trades end
@@ -228,6 +229,16 @@ local function onMail(e)
         return
       end
     end
+    -- one purchase filled by several sellers sends one mail for each: count them against the purchase seen
+    for _, t in ipairs(trades()) do
+      local units, paid = (t.mailQty or 0) + (e.qty or 1), (t.mailCost or 0) + (e.amount or 0)
+      if t.source ~= "mail" and not t.mailed and same(t.item, t.name, id, e.item)
+          and math.abs((e.t or 0) - t.t) <= SAME_PURCHASE and units <= t.qty and paid <= (t.cost or 0) + 5 then
+        t.mailQty, t.mailCost = units, paid
+        if units == t.qty then t.mailed = true end
+        return
+      end
+    end
     if id and ns.now() - (e.t or ns.now()) < 2 * DAY then
       local t = addTrade(id, e.qty or 1, e.amount or 0, "mail")
       if t then t.t, t.mailed = e.t or t.t, true end
@@ -342,9 +353,9 @@ function ns.TakeDealManually(d, text, kind)
   local each = tonumber(gold) and math.floor(tonumber(gold) * 10000 + 0.5) or d.low or 0
   local t = addTrade(d.id, qty, each * qty, "manual", kind)
   if t and not t.why and d.why then         -- the deal may be from the other house's list (e.g. a trip)
-    t.why, t.sellFor, t.conf = d.why:gsub(" %+%d+$", ""):gsub(" %(quick%)$", ""), d.usual, d.conf
+    t.why, t.sellFor, t.conf = d.why:gsub(" %+%d+$", ""):gsub(" %(quick%)$", ""), d.list or d.usual, d.conf
     t.sellAt = sellHouse(t.why, t.at)
-    t.expected = math.floor(d.usual * (1 - cutAt(t.sellAt)) * qty - each * qty + 0.5)
+    t.expected = math.floor((d.list or d.usual) * (1 - cutAt(t.sellAt)) * qty - each * qty + 0.5)
   end
   if ns.RefreshDeals then ns.RefreshDeals() end
 end
@@ -398,6 +409,187 @@ local function sales()
     end
   end
   return out
+end
+
+---------------------------------------------------------------------------
+-- How fast YOU sell an item, so you aren't told to buy more than you can sell
+---------------------------------------------------------------------------
+-- Purchases logged twice by versions before 0.10.2: seen at the auction house, and again from the mails of its
+-- several sellers. Those copies are { [trade] = true }: their units and cost add up to the purchase exactly.
+local function copies()
+  local groups, out = {}, {}
+  for _, m in ipairs(trades()) do
+    if m.source == "mail" then
+      groups[m.item] = groups[m.item] or {}
+      table.insert(groups[m.item], m)
+    end
+  end
+  for _, t in ipairs(trades()) do
+    if t.source ~= "mail" and groups[t.item] then
+      local found, units, paid = {}, 0, 0
+      for _, m in ipairs(groups[t.item]) do
+        if not out[m] and math.abs(m.t - t.t) <= SAME_PURCHASE and units + m.qty <= t.qty then
+          found[#found + 1], units, paid = m, units + m.qty, paid + (m.cost or 0)
+        end
+      end
+      if #found > 0 and units == t.qty and math.abs(paid - (t.cost or 0)) <= 5 then
+        for _, m in ipairs(found) do out[m] = true end
+      end
+    end
+  end
+  return out
+end
+
+local OWN_DAYS = 14                 -- how far back your own sales count
+local OWN_MIN_SALES = 3             -- fewer sales than this say nothing about how fast you sell it
+local STOCK_DAYS = 2                -- buy at most what you sell in this many days (1 when most comes back unsold)
+local ownCache, ownKey
+
+-- Goes through your purchases and sales in order, keeping count of what you hold. Your speed is what you sold of
+-- it divided by the days you had some, so a batch gone in a day counts as fast and one that sat for a week as slow.
+local function ownSales()
+  local now = ns.now()
+  local k = table.concat({ #trades(), #(ns.db.sales or {}), math.floor(now / 300) }, "|")
+  if ownCache and ownKey == k then return ownCache end
+  local since, events, skip = now - OWN_DAYS * DAY, {}, copies()
+  for _, p in ipairs(purchases()) do
+    if p.item and p.t >= since and not (p.trade and skip[p.trade]) then
+      events[#events + 1] = { t = p.t, item = p.item, qty = p.qty, order = 1 }
+    end
+  end
+  for _, x in ipairs(sales()) do
+    if x.item and x.t >= since then events[#events + 1] = { t = x.t, item = x.item, qty = x.qty, house = x.house, order = 2 } end
+  end
+  for _, e in ipairs(ns.db.sales or {}) do
+    local id = e.kind == "expired" and e.t >= since and mailItemID(e)
+    if id then events[#events + 1] = { t = e.t, item = id, back = e.returned or e.qty or 1, order = 3 } end
+  end
+  table.sort(events, function(a, b) if a.t == b.t then return a.order < b.order end return a.t < b.t end)
+  local by = {}
+  local function pass(r, t)                    -- time goes by: count it while you hold some
+    if r.held > 0 then r.days = r.days + (t - r.last) / DAY end
+    r.last = t
+  end
+  for _, e in ipairs(events) do
+    local r = by[e.item]
+    if not r then r = { held = 0, days = 0, last = e.t, back = 0, sold = 0, at = {} }; by[e.item] = r end
+    pass(r, e.t)
+    if e.order == 1 then r.held = r.held + e.qty
+    elseif e.order == 3 then r.back = r.back + e.back
+    else
+      local at = r.at[e.house] or { units = 0, sales = 0 }
+      r.at[e.house] = at
+      local n = math.min(r.held, e.qty)        -- farmed ones don't say how fast a batch you buy would sell
+      r.sold = r.sold + e.qty
+      if n > 0 then at.units, at.sales, r.held = at.units + n, at.sales + 1, r.held - n end
+    end
+  end
+  for _, r in pairs(by) do pass(r, now) end
+  ownCache, ownKey = by, k
+  return by
+end
+
+-- Your own record with one item at one house over the last 14 days, or nil if you haven't traded it:
+-- { held = units you still have (in bags or listed), sold, back = came back unsold, through = share that sold,
+--   perDay = how many you sell a day there, room = how many more to buy }. perDay and room are nil until you have
+-- sold it there 3 times; the auction house's own figures are used then.
+function ns.OwnSales(itemID, house)
+  local r = ownSales()[itemID]
+  if not r then return nil end
+  local out = { held = r.held, sold = r.sold, back = r.back, through = r.sold / math.max(1, r.sold + r.back) }
+  local at = r.at[house == "Blackwater" and "Blackwater" or "Horde"]
+  if at and at.sales >= OWN_MIN_SALES then
+    out.perDay = at.units / math.max(0.5, r.days)
+    local days = out.through < 0.5 and 1 or STOCK_DAYS
+    out.room = math.max(0, math.floor(out.perDay * days) - r.held)
+  end
+  return out
+end
+
+---------------------------------------------------------------------------
+-- Is a flip worth your time? A big percentage on something that costs a copper isn't: what counts is what you
+-- make each time you list some. Each listing is charged a little for your time (settings.effort, 10s unless you
+-- change it with /pb worth), so a flip has to earn more than the listings it takes.
+---------------------------------------------------------------------------
+local SIZE_MIN = 3                  -- listings of an item before your own usual size is used
+local BULK_MAX = 200                -- the most assumed in one listing of something you haven't listed before
+local AMMO, AMMO_SIZE = 6, 500
+local ONE_EACH = { [2] = true, [4] = true, [9] = true }        -- weapons, armour, recipes
+local FEW_EACH = { [1] = true, [2] = true, [4] = true }        -- potions, elixirs, scrolls (within consumables)
+
+local function itemClass(id)
+  if not (C_Item and C_Item.GetItemInfoInstant) then return nil end
+  local class, sub = select(6, C_Item.GetItemInfoInstant(id))
+  return class, sub
+end
+
+local sizeCache, sizeKey
+local function listingSizes()
+  local k = #trades() .. "|" .. math.floor(ns.now() / 300)
+  if sizeCache and sizeKey == k then return sizeCache end
+  local all, ammo = {}, {}
+  for _, t in ipairs(trades()) do
+    for _, p in ipairs(t.posts or {}) do
+      all[t.item] = all[t.item] or {}
+      table.insert(all[t.item], p.qty)
+      if itemClass(t.item) == AMMO then ammo[#ammo + 1] = p.qty end
+    end
+  end
+  local function middle(list)
+    if #list < SIZE_MIN then return nil end
+    table.sort(list)
+    return math.max(1, list[math.floor((#list + 1) / 2)])
+  end
+  local out = { ammo = middle(ammo) or AMMO_SIZE, item = {} }
+  for id, list in pairs(all) do out.item[id] = middle(list) end
+  sizeCache, sizeKey = out, k
+  return out
+end
+
+-- How many you'd put in one listing: your own usual size for the item; for one you haven't listed much, your usual
+-- size for ammunition, 1 for gear and recipes, else 5 or 20, or 2 hours of its sales there if that is more
+function ns.ListingSize(id, perDay)
+  local sizes = listingSizes()
+  if sizes.item[id] then return sizes.item[id] end
+  local class, sub = itemClass(id)
+  if class == AMMO then return sizes.ammo end
+  if ONE_EACH[class] then return 1 end
+  local least = class == 0 and FEW_EACH[sub] and 5 or 20
+  return math.max(least, math.min(BULK_MAX, math.floor((perDay or 0) / 12)))
+end
+
+-- { size, listings, per = profit from one full listing, worth = profit less your time, ok = worth doing }
+function ns.Worth(id, units, profit, perDay)
+  local effort = ns.db.settings.effort or 1000
+  local size = ns.ListingSize(id, perDay)
+  local listings = math.max(1, math.ceil(units / size))
+  local worth = profit - listings * effort
+  return { size = size, listings = listings, per = units > 0 and math.floor(profit / units * math.min(size, units) + 0.5) or 0,
+           worth = worth, ok = worth > 0 }
+end
+
+-- How well it has gone for you: up to a quarter more for items you sell reliably, less for ones that mostly come back
+function ns.ProvenFactor(own)
+  if not own or not own.perDay then return 1 end
+  if own.through >= 0.8 then return 1.25 elseif own.through < 0.5 then return 0.7 end
+  return 1
+end
+
+function ns.WorthText(w)
+  return string.format("About %s per listing of %d; %d listing%s in all.", ns.Money(w.per), w.size, w.listings,
+    w.listings == 1 and "" or "s")
+end
+
+-- The same in words, for the panels beside the lists
+function ns.OwnSalesText(own, house)
+  if not own then return nil end
+  local held = own.held > 0 and string.format("You still have %d unsold. ", own.held) or ""
+  if not own.perDay then
+    return own.held > 0 and held .. "You haven't sold it at " .. house .. " often enough to know how fast you sell it." or nil
+  end
+  return string.format("%sYou sell about %s a day at %s (last 14 days: %d sold, %d came back unsold), so buy at most %d more.",
+    held, own.perDay >= 10 and string.format("%d", math.floor(own.perDay + 0.5)) or string.format("%.1f", own.perDay),
+    house, own.sold, own.back, own.room)
 end
 
 local function key(item, name) return item or ("name:" .. tostring(name)) end

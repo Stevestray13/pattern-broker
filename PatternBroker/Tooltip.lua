@@ -9,16 +9,6 @@ local function perDay(v)
   return v >= 10 and string.format("%d", math.floor(v + 0.5)) or string.format("%.1f", v)
 end
 
--- The newest lowest price at one house: your own scan or search when it is newer than the hourly prices
-local function latest(itemID, kind)
-  local off = ns.Official(itemID, kind)
-  local loc = ns.LocalStats(itemID, ns.HouseKey(kind))
-  if loc and (not off or (loc.lastTime or 0) > (off.snapshot or 0)) then
-    return { low = loc.lastLow, units = loc.lastUnits, t = loc.lastTime, mine = true }
-  end
-  if off then return { low = off.low, units = off.units, t = off.snapshot } end
-end
-
 -- The flip for this item, if the latest list has one: buy at one house, sell at the other.
 -- Deal row: { item, name, lowest, sell for, units, profit, confidence, why, {reasons},
 --   house to sell at, units a day sold there at the price or more, their value a day }
@@ -45,13 +35,19 @@ function ns.TooltipLines(itemID)
   local bw = ns.Official(itemID, "Blackwater")
   -- the newest lowest price at your faction's house and at Blackwater, with how old it is
   for _, k in ipairs({ kind, "Blackwater" }) do
-    local l = k and latest(itemID, k)
+    local l = k and ns.LatestPrice(itemID, k)
     local gone = k and ns.SoldOut(itemID, k)
     local snap = gone and PatternBroker_Official.houses[k].snapshot or 0
     if gone and (not l or (l.t or 0) <= snap) then
       lines[#lines + 1] = { string.format("%s: none listed (%s)", k, ns.Ago(snap)),
         string.format("last %s (%s)  ·  usual %s", ns.Money(gone.lastLow or 0), ns.Ago(gone.lastSeen),
           ns.Money(gone.usual or 0)), core = true }
+    elseif l and l.none then
+      local o = ns.Official(itemID, k)
+      if o then
+        lines[#lines + 1] = { string.format("%s: none listed (your scan, %s)", k, ns.Ago(l.t)),
+          "was " .. ns.Money(o.low), core = true }
+      end
     elseif l then
       lines[#lines + 1] = { string.format("%s lowest (%s%s)", k, l.mine and "your scan, " or "", ns.Ago(l.t)),
         string.format("%s  (%d up)", ns.Money(l.low), l.units or 0), core = true }
@@ -85,12 +81,22 @@ function ns.TooltipLines(itemID)
     lines[#lines + 1] = { "Avg sale price, 7 days", both("sale7d", function(o) return ns.Money(o.sale7d) end) }
     lines[#lines + 1] = { "Last sale seen", both("lastSale", function(o)
       return ns.Money(o.lastSale) .. " (" .. ns.Ago(o.lastSaleAt) .. ")" end) }
-    lines[#lines + 1] = { string.format("Flip: buy at %s, sell at %s", buyAt, d[10]),
-      string.format("+%s on %d", ns.Money(d[6]), d[5]), core = true }
-    lines[#lines + 1] = { string.format("  %s to %s each", ns.Money(d[3]), ns.Money(d[4])),
-      string.format("%s a day sell there at that price (%s)", perDay(d[11]), ns.Money(d[12] or 0)), core = true }
-    local vol = ns.VolumeOf and ns.VolumeOf(tonumber(d[11]) or 0)
-    if vol then lines[#lines + 1] = { "  " .. vol.label, "ranks higher in the deals list" } end
+    local f = ns.FreshDeal(d, buyAt)
+    local label = string.format("Flip: buy at %s, sell at %s", buyAt, d[10])
+    if f.enough then
+      lines[#lines + 1] = { label, string.format("you have enough (%d unsold)", f.own and f.own.held or 0), core = true }
+    elseif f.gone then
+      lines[#lines + 1] = { label, "no profit at your newer prices", core = true }
+    else
+      lines[#lines + 1] = { label, string.format("+%s on %d", ns.Money(f.profit), f.units), core = true }
+      local w = ns.Worth(itemID, f.units, f.profit, f.perDay)
+      lines[#lines + 1] = { w.ok and "  Per listing" or "  Not worth the time",
+        string.format("%s on %d, %d listing%s", ns.Money(w.per), w.size, w.listings, w.listings == 1 and "" or "s"), core = true }
+      lines[#lines + 1] = { string.format("  %s, list there at %s each", ns.Money(f.buy), ns.Money(f.list)),
+        string.format("%s a day sell there at that price (%s)", perDay(d[11]), ns.Money(d[12] or 0)), core = true }
+      local vol = ns.VolumeOf and ns.VolumeOf(tonumber(d[11]) or 0)
+      if vol then lines[#lines + 1] = { "  " .. vol.label, "ranks higher in the deals list" } end
+    end
   end
   for _, o in ipairs(ns.OutliersFor and ns.OutliersFor(itemID) or {}) do
     local house, what, now, usual, ratio, perDay, listAt = unpack(o)

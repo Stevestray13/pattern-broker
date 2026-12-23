@@ -2,7 +2,7 @@
 ## Title: Pattern Broker
 ## Notes: Auction house price history, sales tracking and money-making patterns for WoW Forever.
 ## Author: Steve
-## Version: 0.10.1
+## Version: 0.10.4
 ## SavedVariables: PatternBrokerDB
 ## OptionalDeps: Auctionator
 

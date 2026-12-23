@@ -36,7 +36,8 @@ local DEFAULTS = {
   chars = {},       -- [character GUID] = { name, profs = { [skill id] = rank }, known = { [item made] = true },
                     --   scanned = { [skill id] = time the profession window was last read } }
   trades = {},      -- your own trades: purchase, listings and sales (Trades.lua)
-  settings = { sessionLimit = 0, minSightings = 5 },
+  settings = { sessionLimit = 0, minSightings = 5,
+               effort = 1000 },     -- effort: what the time for one listing is worth to you, in copper (/pb worth)
 }
 
 local function fillDefaults(db, defaults)
@@ -263,6 +264,172 @@ function ns.Official(itemID, kind)
   }
 end
 
+---------------------------------------------------------------------------
+-- The newest price known, whichever source it came from. Every screen that shows a price goes through here,
+-- so the tooltip, the lists and the auction house can't disagree about a price you have already scanned.
+---------------------------------------------------------------------------
+local function snapshotOf(kind)
+  local data = PatternBroker_Official
+  local house = type(data) == "table" and type(data.houses) == "table" and data.houses[kind]
+  return house and house.snapshot or 0
+end
+
+-- The full scan of one house, if it is newer than the hourly prices: { t = time, items = { [id] = levels } }
+function ns.FreshScan(kind)
+  local scan = ns.db and ns.db.scanBooks and ns.db.scanBooks[kind]
+  if scan and scan.items and (scan.t or 0) > snapshotOf(kind) then return scan end
+end
+
+-- { low, units, t, mine = true if from your own scan or search }, or { none = true, t, mine = true } when a
+-- full scan newer than the hourly prices found none for sale, or nil when nothing is known
+function ns.LatestPrice(itemID, kind)
+  local house = ns.db.houses[ns.HouseKey(kind)]
+  local rec = house and house.items[itemID]
+  local last = rec and rec.p[#rec.p]
+  local scan = ns.FreshScan(kind)
+  if scan and not scan.items[itemID] and (not last or last[1] <= scan.t) then
+    return { none = true, t = scan.t, mine = true }
+  end
+  if last and last[1] > snapshotOf(kind) then
+    return { low = last[2], units = last[4], t = last[1], mine = true }
+  end
+  local off = ns.Official(itemID, kind)
+  if off then return { low = off.low, units = off.units, t = off.snapshot } end
+end
+
+-- The cheapest price levels from your scan, { price, units, price, units, ... }, brought up to date with a
+-- later search of the item. nil without a scan newer than the hourly prices.
+function ns.LatestLevels(itemID, kind)
+  local scan = ns.FreshScan(kind)
+  local flat = scan and scan.items[itemID]
+  local now = scan and ns.LatestPrice(itemID, kind)
+  if not now or now.none then return nil end
+  if flat and flat[1] == now.low then return flat end
+  local out = {}
+  for i = 1, flat and #flat or 0, 2 do
+    if flat[i] >= now.low then out[#out + 1], out[#out + 2] = flat[i], flat[i + 1] end   -- cheaper ones have sold
+  end
+  if out[1] ~= now.low then            -- a new cheapest price: how many are at it isn't known, so count one
+    table.insert(out, 1, 1)
+    table.insert(out, 1, now.low)
+  end
+  return out
+end
+
+-- What yours would sell for at a house whose lowest price is `low`: 1c under it, which is how Steve lists.
+-- hourly = the hourly data's own cautious price there, if it has one. Returns the price to list at, the share of
+-- the sales figure to count on (half when units there don't usually sell for that much), and true for a price
+-- spike: at 1.5x the usual or more it won't last, so the profit is worked out on the usual price instead.
+local SPIKE = 1.5                   -- the engine's SPIKE_RATIO: keep in step
+function ns.ListPrice(itemID, kind, low, hourly)
+  local o = ns.Official(itemID, kind)
+  local list = math.max(1, low - 1)
+  local usual = math.min(o and o.avg14 or low, o and o.avg3 or low)
+  if hourly and hourly > 0 and hourly < usual then usual = hourly end
+  if low <= usual then return list, 1, false end
+  local avg = o and (o.sale24 or o.sale7d)
+  if avg and avg >= low * 0.98 then return list, 1, false end
+  if low >= usual * SPIKE then return math.floor(usual + 0.5), 1, true end
+  return list, 0.5, false
+end
+
+function ns.Cut(kind) return kind == "Blackwater" and 0.15 or 0.05 end
+
+-- A flip from the hourly data, worked out again from the newest prices at both houses and your own sales.
+-- f = { id, buyAt, sellAt, buy, buyTo, sell, units, profit, perDay, ahead (or nil), soldOut,
+--       share = buy only up to this share of what you keep, minProfit = copper }
+-- Returns the same fields, with: sell = the actual lowest price there now (nil with none listed), list = what to
+-- list yours at, here / there = their LatestPrice, fresh = true if your scan or search was used, own = your sales
+-- of it there (ns.OwnSales), gone = true with no profit left, enough = true when you already have enough of it.
+local MAX_DAYS = 2
+function ns.FreshFlip(f)
+  local here, there = ns.LatestPrice(f.id, f.buyAt), ns.LatestPrice(f.id, f.sellAt)
+  local r = {}
+  for k, v in pairs(f) do r[k] = v end
+  r.here, r.there = here, there
+  local newHere, newThere = here and here.mine, there and there.mine
+  r.fresh = (newHere or newThere) and true or false
+  local cut = ns.Cut(f.sellAt)
+  local cost = f.units > 0 and f.sell * (1 - cut) - f.profit / f.units or f.buy   -- paid each, on average
+  local share = 1
+  if there and there.low then
+    r.soldOut, r.sell = false, there.low
+    r.list, share, r.spike = ns.ListPrice(f.id, f.sellAt, there.low, not f.soldOut and f.sell or nil)
+    local levels = newThere and ns.LatestLevels(f.id, f.sellAt)
+    if levels then
+      r.ahead = 0                            -- cheaper than yours: these sell first
+      for i = 1, #levels, 2 do if levels[i] <= r.list then r.ahead = r.ahead + levels[i + 1] end end
+    end
+  else
+    r.soldOut, r.sell, r.list, r.ahead = true, nil, f.sell, 0
+  end
+  local perDay = f.perDay * share
+  local room
+  if r.soldOut then room = perDay / 2
+  else
+    room = math.min(perDay, (there.units or 0) / 2)
+    if r.ahead then room = math.min(room, perDay * MAX_DAYS - r.ahead) else room = math.min(room, f.units) end
+  end
+  room = math.max(0, math.floor(room))
+  r.own = ns.OwnSales and ns.OwnSales(f.id, f.sellAt)
+  local market = room
+  if r.own then room = r.own.room and math.min(room, r.own.room) or math.max(0, room - r.own.held) end
+  local net = r.list * (1 - cut)
+  local most = net * f.share
+  r.units, r.profit = 0, 0
+  r.buy = here and here.low or f.buy
+  if newHere then
+    r.buyTo = r.buy
+    local levels = ns.LatestLevels(f.id, f.buyAt) or (here.low and { here.low, math.min(here.units or 0, f.units) }) or {}
+    for i = 1, #levels, 2 do
+      if levels[i] > most or r.units >= room then break end
+      local n = math.min(levels[i + 1], room - r.units)
+      r.units, r.profit, r.buyTo = r.units + n, r.profit + (net - levels[i]) * n, levels[i]
+    end
+  elseif cost <= most then
+    r.units = math.min(f.units, room)
+    r.profit = (net - cost) * r.units
+  end
+  r.profit = math.floor(r.profit + 0.5)
+  r.enough = room == 0 and market > 0 and not (here and here.none) and r.buy <= most
+  if r.units == 0 or r.profit < f.minProfit then r.gone, r.units, r.profit = true, 0, 0 end
+  r.netEach = r.units > 0 and math.floor(r.profit / r.units + 0.5) or 0
+  r.margin = r.units > 0 and net / (net - r.profit / r.units) - 1 or 0
+  return r
+end
+
+-- An outlier from the hourly data, checked against your newer scan or search: the same layout with today's
+-- prices, or nil when it isn't unusual any more. The limits are the engine's SPIKE_RATIO, LOW_RATIO,
+-- SPIKE_SELL_CAP and EMPTY_MIN_PER_DAY: keep them in step.
+local LOW, SELL_CAP, EMPTY_PER_DAY = 0.6, 2, 100
+function ns.FreshOutlier(o, kind)
+  local now = ns.LatestPrice(o[2], kind)
+  local other = o[8] and ns.LatestPrice(o[2], o[8])
+  local r = {}
+  for i = 1, 11 do r[i] = o[i] end
+  if other and other.mine then r[9] = other.low end             -- nil when none are listed there
+  if not now or not now.mine then return r end
+  local usual = o[4] or 0
+  if now.none then
+    if (o[6] or 0) < EMPTY_PER_DAY then return nil end
+    if o[1] ~= "empty" then r[1], r[5], r[7], r[10], r[11] = "empty", nil, 0, snapshotOf(kind), usual end
+    return r
+  end
+  if usual <= 0 then return nil end
+  local ratio = now.low / usual
+  r[3], r[5], r[10] = now.low, math.floor(ratio * 1000 + 0.5), nil
+  if ratio >= SPIKE then
+    r[1], r[7], r[11] = "high", now.units, math.min(now.low - 1, math.floor(usual * SELL_CAP + 0.5))
+  elseif ratio <= LOW then
+    local units, levels = 0, ns.LatestLevels(o[2], kind)
+    for i = 1, levels and #levels or 0, 2 do if levels[i] <= usual * LOW then units = units + levels[i + 1] end end
+    r[1], r[7], r[11] = "low", levels and units or o[7], nil
+  else
+    return nil
+  end
+  return r
+end
+
 -- Weekend study for one item, or nil. Changes are fractions (0.08 = 8% higher at the weekend).
 -- PatternBroker_Official.weekend[kind].items[itemID] =
 --   { change, units listed change, sales change (all per mille), weekends, 1 if same way every
@@ -374,8 +541,9 @@ function ns.OutliersFor(itemID)
   local out = {}
   if type(data) ~= "table" or type(data.outliers) ~= "table" then return out end
   for house, list in pairs(data.outliers) do
-    for _, o in ipairs(list) do
-      if o[2] == itemID then out[#out + 1] = { house, o[1], o[3], o[4], (o[5] or 0) / 1000, o[6], o[11] } end
+    for _, row in ipairs(list) do
+      local o = row[2] == itemID and ns.FreshOutlier(row, house)
+      if o then out[#out + 1] = { house, o[1], o[3], o[4], (o[5] or 0) / 1000, o[6], o[11] } end
     end
   end
   return out

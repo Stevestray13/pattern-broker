@@ -190,6 +190,14 @@ Only items selling 10+ a day (consumables 150+) with 10+ hours of recorded sale 
 Deals window's **Outliers** view, on tooltips, under **Flips > Outliers** on the phone, and as phone alerts (empty
 houses, and high prices for items you've bought before).
 
+**In the game's Deals window:**
+- **Price there** is the lowest price at the house you'd sell at, from your scan when that is newer. Profit assumes you
+  list 1c under it, or at the usual price when that lowest price is far above normal (orange).
+- **How many to buy** is limited to about 2 days of your own sales of the item, less what you still hold.
+- **Worth your time:** each listing counts as 10 silver of your time, and flips that earn less than that are left out.
+  `/pb worth 20` changes it (in silver); `/pb worth 0` shows everything.
+- **Filters** under the list: food, elixirs, potions, recipes or gear, and the level needed to use them.
+
 **Consumables** (and ammunition) selling under **150 a day** at the house you'd sell at are left out of every
 trade list: the Consumables list, the flips, and the flips your own scan works out.
 
