@@ -128,7 +128,9 @@ deals' confidence (the cloud can't see your PC), run the companion in **play mod
    `update_prices.bat`.
 4. Do a full scan at the auction house (Auctionator's **Full Scan**, or `/pb scan`), then `/reload`. Within
    15 seconds play mode sends it to the phone app, which shows "Your scan … ago" at the top and uses your
-   prices until the next hourly update is newer. The app checks every 2 minutes while it is open.
+   prices until the next hourly update is newer. The app checks every 2 minutes while it is open. The Now screen,
+   flips, consumables and outliers use them too: a flip with nothing left to make says **No profit**, one that is
+   sold out says **None left**, and outliers that are back to normal go away.
 5. Close its window when you stop playing. The cloud keeps collecting prices with your PC off.
 
 The game only writes addon data to disk on `/reload` or log out, so a scan reaches the phone after a `/reload`.
@@ -349,7 +351,8 @@ flip between your faction's auction house and Blackwater, both ways, ranked by *
 after the cut times the units a day that sell at the other house at that price.
 
 - **Buy:** the cheapest listings here, only while at least 5% is left after the cut.
-- **Sell for:** its lowest there now, no higher than its usual price.
+- **Sell for:** its lowest there now, no higher than its usual price. The phone shows the real lowest price there and
+  works out the profit on listing yours 1c under it (on the usual price when the lowest is far above it).
 - **Units:** at most a day of its sales there, half of what's listed there, and room behind what's already
   listed there at your price. When it's sold out there, half a day of sales.
 - **Gap:** what you keep there after the cut, against what you pay. **Sold/day** is green at 1,000+ and gold
