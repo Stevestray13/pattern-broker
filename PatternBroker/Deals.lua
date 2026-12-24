@@ -20,32 +20,46 @@ local VIEWS = {
   deals = {
     { key = "name",   label = "Item",       width = 170, align = "LEFT" },
     { key = "low",    label = "Price now",  width = 80,  align = "RIGHT" },
-    { key = "usual",  label = "Sell for",   width = 80,  align = "RIGHT" },
+    { key = "usual",  label = "Price there",  width = 80,  align = "RIGHT" },
     { key = "units",  label = "Buy up to",  width = 60,  align = "RIGHT" },
     { key = "profit", label = "Profit",     width = 90,  align = "RIGHT" },
     { key = "conf",   label = "Conf.",      width = 45,  align = "RIGHT" },
     { key = "why",    label = "Why",        width = 130, align = "LEFT" },
   },
   consumables = {
-    { key = "name",      label = "Item",      width = 150, align = "LEFT" },
-    { key = "route",     label = "Sell at",   width = 75,  align = "LEFT" },
-    { key = "buy",       label = "Buy",       width = 70,  align = "RIGHT" },
-    { key = "sell",      label = "Sell for",  width = 70,  align = "RIGHT" },
-    { key = "margin",    label = "Gap",       width = 55,  align = "RIGHT" },
-    { key = "perDay",    label = "Sold/day",  width = 70,  align = "RIGHT" },
-    { key = "qty",       label = "Units",     width = 55,  align = "RIGHT" },
-    { key = "dayProfit", label = "Profit",    width = 80,  align = "RIGHT" },
-    { key = "cconf",     label = "Conf",      width = 30,  align = "RIGHT" },
+    { key = "name",      label = "Item",      width = 140, align = "LEFT" },
+    { key = "route",     label = "Sell at",   width = 72,  align = "LEFT" },
+    { key = "buy",       label = "Buy",       width = 65,  align = "RIGHT" },
+    { key = "sell",      label = "Price there", width = 70, align = "RIGHT" },
+    { key = "margin",    label = "Gap",       width = 45,  align = "RIGHT" },
+    { key = "perDay",    label = "Sold/day",  width = 53,  align = "RIGHT" },
+    { key = "qty",       label = "Units",     width = 45,  align = "RIGHT" },
+    { key = "lot",       label = "Per listing", width = 70, align = "RIGHT" },
+    { key = "dayProfit", label = "Profit",    width = 70,  align = "RIGHT" },
+    { key = "cconf",     label = "Conf",      width = 25,  align = "RIGHT" },
   },
   trades = {
-    { key = "name",     label = "Item",      width = 160, align = "LEFT" },
-    { key = "bought",   label = "Bought",    width = 50,  align = "RIGHT" },
-    { key = "paid",     label = "Paid each", width = 75,  align = "RIGHT" },
-    { key = "soldN",    label = "Sold",      width = 50,  align = "RIGHT" },
-    { key = "soldEach", label = "Got each",  width = 75,  align = "RIGHT" },
-    { key = "made",     label = "Profit",    width = 85,  align = "RIGHT" },
-    { key = "state",    label = "Status",    width = 85,  align = "LEFT" },
-    { key = "reason",   label = "Deal",      width = 75,  align = "LEFT" },
+    { key = "name",     label = "Item",      width = 130, align = "LEFT" },
+    { key = "t",        label = "When",      width = 85,  align = "LEFT" },
+    { key = "bought",   label = "Bought",    width = 45,  align = "RIGHT" },
+    { key = "paid",     label = "Paid each", width = 70,  align = "RIGHT" },
+    { key = "soldN",    label = "Sold",      width = 40,  align = "RIGHT" },
+    { key = "soldEach", label = "Got each",  width = 70,  align = "RIGHT" },
+    { key = "made",     label = "Profit",    width = 80,  align = "RIGHT" },
+    { key = "state",    label = "Status",    width = 75,  align = "LEFT" },
+    { key = "reason",   label = "Deal",      width = 60,  align = "LEFT" },
+  },
+  -- your own auctions that are up, and where each stands (Listings.lua: ns.MyAuctions)
+  auctions = {
+    { key = "name",    label = "Item",      width = 140, align = "LEFT" },
+    { key = "house",   label = "House",     width = 70,  align = "LEFT" },
+    { key = "left",    label = "Units",     width = 60,  align = "RIGHT" },
+    { key = "yours",   label = "Yours",     width = 70,  align = "RIGHT" },
+    { key = "lowest",  label = "Lowest",    width = 70,  align = "RIGHT" },
+    { key = "ahead",   label = "Ahead",     width = 50,  align = "RIGHT" },
+    { key = "daily",   label = "Sold/day",  width = 55,  align = "RIGHT" },
+    { key = "ends",    label = "Ends in",   width = 55,  align = "RIGHT" },
+    { key = "spot",    label = "Position",  width = 85,  align = "LEFT" },
   },
   -- unusual moments: an empty house, a price far above or below what it usually sells for (the cloud finds them)
   outliers = {
@@ -81,20 +95,38 @@ local VIEWS = {
   },
 }
 local VIEW_ORDER = { { "consumables", "Consumables" }, { "deals", "Deals" }, { "outliers", "Outliers" },
-                     { "trades", "My trades" } }
+                     { "trades", "My trades" }, { "auctions", "My auctions" } }
 -- the three ways to look at your trades, switched with small buttons at the top while one of them is open
 local TRADE_VIEWS = { { "trades", "Each trade" }, { "items", "By item" }, { "history", "By day" } }
 local IS_TRADE_VIEW = { trades = true, items = true, history = true }
+local ANY_HOUSE = { trades = true, items = true, history = true, auctions = true }   -- not for one auction house
 local ALL_VIEWS = {}                                 -- every view, for the rows' cells
 for _, v in ipairs(VIEW_ORDER) do ALL_VIEWS[#ALL_VIEWS + 1] = v end
 ALL_VIEWS[#ALL_VIEWS + 1] = { "items" }
 ALL_VIEWS[#ALL_VIEWS + 1] = { "history" }
-local VIEW_WIDTH = { consumables = 90, deals = 60, outliers = 70, trades = 80 }
+local VIEW_WIDTH = { consumables = 85, deals = 50, outliers = 62, trades = 70, auctions = 82 }
 local DEFAULT_SORT = { deals = { "rank", false },
-                       trades = { "t", true }, consumables = { "dayProfit", true },
-                       items = { "made", true }, history = { "name", false }, outliers = { "rank", false } }
+                       trades = { "t", true }, consumables = { "rank", false },
+                       items = { "made", true }, history = { "name", false }, outliers = { "rank", false },
+                       auctions = { "rank", false } }
+
+-- where your auction stands: what the Position column says, and its colour
+local SPOTS = {
+  lowest  = { "Lowest",      0.3, 1, 0.3 },
+  some    = { "Some ahead",  1, 0.82, 0 },
+  many    = { "Many ahead",  1, 0.35, 0.3 },
+  unknown = { "Can't tell",  0.6, 0.6, 0.6 },
+}
 
 local HEADER_HELP = {
+  left     = "Units still for sale, and in brackets how many auctions they are in.",
+  yours    = "Your price for one.",
+  lowest   = "The lowest price for one there now, from the newest prices the addon has.",
+  ahead    = "Units other people list cheaper than yours: these sell first. Your own never count.",
+  daily    = "Units sold a day there, all prices.",
+  ends     = "Time left on the first of them to end.",
+  spot     = "Green: nobody is cheaper. Yellow: some are cheaper. Red: more are cheaper than sell in a day, so yours "
+          .. "will probably come back unsold.",
   what     = "Empty: none listed here, though it usually sells 100+ a day. High: the lowest is 1.5x or more what it "
           .. "usually sells for. Low: the lowest is 60% or less of it.",
   now      = "The lowest listed now (for an empty house: when it was last seen).",
@@ -113,9 +145,14 @@ local HEADER_HELP = {
   buys     = "Purchases that day.",
   expired  = "Your auctions that came back unsold (expired or cancelled) that day.",
   low    = "The cheapest listing to buy. For a craft: what the materials for one cost.",
-  usual  = "What to sell it for. Click a row to see how it was worked out.",
-  units  = "How many to buy (or craft): never more than about 2 days of sales.",
-  profit = "If all of them sell at the Sell for price, after the auction house cut (5%; 15% at Blackwater).",
+  usual  = "The lowest price at the auction house to sell it at, right now. Profit is worked out on listing yours 1c "
+        .. "under it. Click a row to see how it was worked out.",
+  units  = "How many to buy (or craft): never more than about 2 days of sales, by your own selling speed once you have "
+        .. "sold it 3 times, less any you still have unsold.",
+  lot    = "What you make each time you list some, at the number you usually list. Flips that earn less than your time for "
+        .. "each listing (10s; /pb worth changes it) are left out.",
+  t      = "When you bought it. Click to sort: newest first, again for oldest first.",
+  profit = "If all of them sell at 1c under the price there, after the auction house cut (5%; 15% at Blackwater).",
   conf   = "Confidence, 0-100: days of history, how often it sells, how steady its price is, how long sales were "
         .. "watched, and how sure the reason is.",
   why    = "The main reason it is listed; +2 means two more reasons agree. Click a row for all the reasons. "
@@ -131,7 +168,8 @@ local HEADER_HELP = {
   route     = "The other auction house, where it sells for more. \"(none)\": none listed there now, so yours "
            .. "would set the price.",
   buy       = "The cheapest listing here, and up to what price to buy (still at least 5% profit after the cut).",
-  sell      = "What it sells for there: its lowest now, no higher than its usual price.",
+  sell      = "The lowest price at the other auction house right now. Profit is worked out on listing yours 1c under "
+           .. "it. Orange: far above what it usually sells for, so profit uses the usual price instead.",
   margin    = "How much more you get there after the auction house cut (5%; 15% at Blackwater) than you pay here.",
   perDay    = "Units a day that sell there at that price or more.",
   qty       = "How many to buy: at most a day of its sales there, half of what's listed there, and room "
@@ -153,7 +191,8 @@ local rows = {}
 local deals = {}              -- the rows of the current view
 local kind
 local view = "consumables"             -- the app focuses on consumable flips: they open first
-local sortKey, sortDesc = "dayProfit", true
+local sortKey, sortDesc = "rank", false
+local skipped = 0                      -- flips left out because they earn too little for the listings they take
 local waitingForNames = false
 local refreshQueued = false
 
@@ -184,6 +223,83 @@ local function itemInfo(id, fallbackName)
   return name or fallbackName, quality, icon
 end
 
+---------------------------------------------------------------------------
+-- Filters for the Deals and Consumables lists: one type of item, and the level needed to use it
+---------------------------------------------------------------------------
+local FILTERS = {               -- key, button, has levels, the game's item types
+  { key = "all",     label = "All" },
+  { key = "food",    label = "Food",    levels = true, match = function(c, sub) return c == 0 and sub == 5 end },
+  { key = "elixirs", label = "Elixirs", levels = true, match = function(c, sub) return c == 0 and (sub == 2 or sub == 3) end },
+  { key = "potions", label = "Potions", levels = true, match = function(c, sub) return c == 0 and sub == 1 end },
+  { key = "recipes", label = "Recipes", dealsOnly = true, match = function(c) return c == 9 end },
+  { key = "gear",    label = "Gear",    levels = true, dealsOnly = true, match = function(c) return c == 2 or c == 4 end },
+}
+local FILTER_VIEW = { deals = true, consumables = true }
+local filteredOut = 0                  -- rows the filter hid
+
+-- What is chosen, kept between sessions: { type = key, levels = { [key] = { min, max } } }
+local function filterState()
+  local st = ns.db.settings
+  st.filter = st.filter or { type = "all" }
+  st.filter.levels = st.filter.levels or {}
+  local chosen = FILTERS[1]
+  for _, f in ipairs(FILTERS) do if f.key == st.filter.type then chosen = f end end
+  local range = st.filter.levels[chosen.key]
+  if not range then range = {}; st.filter.levels[chosen.key] = range end
+  return chosen, range, st.filter
+end
+
+-- Whether an item passes. Second result: true when the game hasn't loaded its level yet.
+local function passesFilter(id)
+  local f, range = filterState()
+  if not f.match then return true end
+  local saved = ns.db.itemInfo and ns.db.itemInfo[id]
+  local class, sub
+  if C_Item and C_Item.GetItemInfoInstant then class, sub = select(6, C_Item.GetItemInfoInstant(id)) end
+  if not class and saved then class, sub = saved[1], saved[2] end
+  if not f.match(class, sub) then return false end
+  if not f.levels or not (range.min or range.max) then return true end
+  local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  local level = get and select(5, get(id)) or saved and saved[6]
+  if not level then
+    if C_Item and C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
+    return false, true
+  end
+  return level >= (range.min or 0) and level <= (range.max or 999)
+end
+
+-- "Food for level 45", for the message when nothing is left
+local function filterText()
+  local f, r = filterState()
+  local text = f.label
+  if f.levels and r.min and r.min == r.max then text = text .. " for level " .. r.min
+  elseif f.levels and r.min and r.max then text = string.format("%s for levels %d to %d", text, r.min, r.max)
+  elseif f.levels and r.min then text = string.format("%s for level %d and up", text, r.min)
+  elseif f.levels and r.max then text = string.format("%s for up to level %d", text, r.max) end
+  return text
+end
+
+local function hours(t)
+  local h = (t - ns.now()) / 3600
+  return h >= 1 and string.format("%d h", math.floor(h + 0.5)) or string.format("%d min", math.max(0, math.floor(h * 60 + 0.5)))
+end
+
+-- My auctions view: what you have up at every house, the ones furthest behind first
+local function loadAuctions()
+  wipe(deals)
+  local missing = false
+  for i, g in ipairs(ns.MyAuctions()) do
+    local name, quality, icon = itemInfo(g.item)
+    if not name then missing = true end
+    deals[#deals + 1] = {
+      rank = i, id = g.item, name = name or ("item " .. g.item), named = name ~= nil, quality = quality, icon = icon,
+      house = g.kind, left = g.units, yours = g.price, lowest = g.low, ahead = g.ahead, daily = g.perDay, ends = g.ends,
+      spot = -g.order, where = g.spot, auction = g,
+    }
+  end
+  return missing
+end
+
 -- My trades view: every trade, from any auction house, newest first
 local function loadTrades()
   wipe(deals)
@@ -207,7 +323,9 @@ local function loadOutliers()
   local data = official()
   local list = data and type(data.outliers) == "table" and data.outliers[kind] or {}
   local missing = false
-  for i, o in ipairs(list) do
+  for i, row in ipairs(list) do
+    local o = ns.FreshOutlier(row, kind)        -- nil: your newer scan shows it isn't unusual any more
+    if o then
     -- o = { "empty"/"high"/"low", item, now, usual, ratio per mille, sold a day, units, other house, its lowest,
     --   last seen, list at }
     local name, quality, icon = itemInfo(o[2])
@@ -217,6 +335,7 @@ local function loadOutliers()
       kindOf = o[1], what = WHAT[o[1]] or o[1], now = o[3], avg = o[4], ratio = (o[5] or 0) / 1000, perDay = o[6] or 0,
       units = o[7] or 0, other = o[8], otherLow = o[9], seen = o[10], listAt = o[11],
     }
+    end
   end
   return missing
 end
@@ -250,31 +369,36 @@ end
 -- The deals are from the last hourly data the companion wrote, which can be an hour old or more. Where your
 -- own scan or search of an item is newer, the deal is checked against it: the price to buy here, and for a
 -- flip the price at the house to sell at. A deal that no longer makes money is marked "Gone" and sinks.
-local function cutAt(k) return k == "Blackwater" and 0.15 or 0.05 end
+local cutAt = ns.Cut
 local scanUsed                          -- the scan the deals list was last worked out from, if any
 local GONE_UNDER = 2000                -- copper: 20s, the least profit a flip is listed for
-local function recheck(row, id, sellAt, snap)
-  local here = ns.LocalStats(id, ns.HouseKey(kind))
-  local there = sellAt and ns.LocalStats(id, ns.HouseKey(sellAt))
-  local changed = false
-  if here and (here.lastTime or 0) > snap and here.lastLow and here.lastLow ~= row.low then
-    row.low, changed = here.lastLow, true
+-- A flip row of the hourly data (see write_lua), worked out again from your newer prices
+function ns.FreshDeal(d, buyAt)
+  return ns.FreshFlip({ id = d[1], buyAt = buyAt, sellAt = d[10], buy = d[3] or 0, buyTo = d[3] or 0, sell = d[4] or 0,
+    units = d[5] or 0, profit = d[6] or 0, perDay = tonumber(d[11]) or 0, share = 0.85, minProfit = GONE_UNDER })
+end
+
+local function recheck(row, d)
+  if not d[10] then                          -- not a flip: only the price to buy at can be checked
+    local now = ns.LatestPrice(d[1], kind)
+    if now and now.mine and now.low then
+      row.low = now.low
+      row.profit = math.max(0, math.floor((row.usual * (1 - cutAt(kind)) - now.low) * row.units + 0.5))
+    end
+    return
   end
-  if there and (there.lastTime or 0) > snap and there.lastLow and there.lastLow - 1 < row.usual then
-    row.usual, changed = math.max(1, there.lastLow - 1), true        -- someone now sells it cheaper there
-  end
-  if not changed then return end
-  local each = row.usual * (1 - cutAt(sellAt or kind)) - row.low
-  row.profit = math.max(0, math.floor(each * row.units + 0.5))
-  if row.profit < GONE_UNDER then              -- the same bar as the deals list itself: under 20s isn't worth it
+  local f = ns.FreshDeal(d, kind)
+  row.low, row.usual, row.list, row.units, row.profit = f.buy, f.sell, f.list, f.units, f.profit
+  row.own, row.there, row.spike, row.noneHere = f.own, f.there, f.spike, f.here and f.here.none
+  row.fresh = true
+  if f.enough then
+    row.gone, row.why = true, string.format("You have %d", f.own.held)
+  elseif f.gone then
     row.gone = true
-    row.why = "Gone (now " .. ns.Money(row.low) .. ")"
-    table.insert(row.reasons, 1, "Your scan is newer than these deals: it costs " .. ns.Money(row.low)
-      .. " here now, so after the cut there is " .. (row.profit > 0 and ("only " .. ns.Money(row.profit)) or "nothing")
-      .. " left to make. Start play mode and /reload for new deals.")
-  else
-    table.insert(row.reasons, 1, "Checked against your newer scan: buy at " .. ns.Money(row.low) .. ", sell for "
-      .. ns.Money(row.usual) .. ", profit recalculated.")
+    row.why = row.noneHere and "Gone (none listed)" or "Gone (now " .. ns.Money(row.low) .. ")"
+    table.insert(row.reasons, 1, "Checked against the newest prices: " .. (row.noneHere and "none are listed here now."
+      or "it costs " .. ns.Money(row.low) .. " here and would sell for about " .. ns.Money(row.list) .. " at " .. d[10]
+      .. ", so less than 20s is left after the cut."))
   end
 end
 
@@ -295,13 +419,18 @@ local function scanFlips(here, books, official)
     local o = ns.Official(id, other)
     if o and not o.mixed and (o.soldPerDay or 0) >= 1 and o.low then
       local low = o.low
-      local scanned = ns.LocalStats(id, ns.HouseKey(other))
-      if scanned and scanned.lastLow and (scanned.lastTime or 0) > (o.snapshot or 0) then low = scanned.lastLow
-      else scanned = nil end
-      local resale = math.min(low, o.avg14 or low, o.avg3 or low)          -- cautious: no higher than it is now
+      flat = ns.LatestLevels(id, here) or {}         -- with any search of it since the scan
+      local d = known[id]
+      local hourly = d and d[10] == other and d[4] or nil
+      local there = ns.LatestPrice(id, other)
+      local scanned, empty = there and there.mine, there and there.none
+      if scanned and not empty then low = there.low end
+      -- what yours would sell for: 1c under the lowest there, or the hourly data's figure with none listed
+      local resale, share, spike = nil, 1, false
+      if empty then resale = hourly or math.min(low, o.avg14 or low, o.avg3 or low)
+      else resale, share, spike = ns.ListPrice(id, other, low, hourly) end
       -- units a day sold there at that price or more: the hourly data's figure for this flip if it has one,
       -- otherwise half its sales when sales there average at least that price
-      local d = known[id]
       local perDay = d and d[10] == other and tonumber(d[11]) or nil
       if not perDay then
         local avg = o.sale24 or o.sale7d
@@ -310,23 +439,37 @@ local function scanFlips(here, books, official)
       -- consumables (and ammunition) selling under 150 a day there, all prices, aren't worth trading
       local itemClass = C_Item and C_Item.GetItemInfoInstant and select(6, C_Item.GetItemInfoInstant(id))
       if (itemClass == 0 or itemClass == 6) and (o.soldPerDay or 0) < 150 then perDay = 0 end
+      perDay = perDay * share
       if perDay >= 1 then
         local net = resale * (1 - cut)
         -- listings already there at or under that price sell first, so yours must clear within MAX_DAYS
         -- counting them: from your scan there when it's newer, else the hourly flip's own (already sized) units,
         -- else everything listed there (the price is no higher than its lowest, so those all go first)
         local ahead
-        local theirs = ns.db.scanBooks and ns.db.scanBooks[other]
-        local tb = theirs and (theirs.t or 0) > (o.snapshot or 0) and theirs.items and theirs.items[id]
+        local tb = scanned and ns.LatestLevels(id, other)
         if tb then
           ahead = 0
-          for i = 1, #tb, 2 do if tb[i] <= resale * 1.01 then ahead = ahead + tb[i + 1] end end
+          for i = 1, #tb, 2 do if tb[i] <= resale then ahead = ahead + tb[i + 1] end end
         end
-        local limit = math.floor(math.min(perDay, (o.units or 0) / 2,
-          ahead and (perDay * MAX_DAYS - ahead) or math.huge))
-        if not ahead then
-          if d and d[10] == other then limit = math.min(limit, tonumber(d[5]) or 0)
-          else limit = math.min(limit, math.floor(perDay * MAX_DAYS - (o.units or 0))) end
+        local listed = there and there.units or o.units or 0
+        local limit
+        if empty then
+          limit = math.floor(perDay / 2)              -- none there: half a day of sales, others relist before long
+        else
+          limit = math.floor(math.min(perDay, listed / 2, ahead and (perDay * MAX_DAYS - ahead) or math.huge))
+          if not ahead then
+            if hourly then limit = math.min(limit, tonumber(d[5]) or 0)
+            else limit = math.min(limit, math.floor(perDay * MAX_DAYS - listed)) end
+          end
+        end
+        -- your own sales: no more than you sell in 2 days, less what you still have
+        local own = ns.OwnSales(id, other)
+        local market = limit
+        if own then limit = own.room and math.min(limit, own.room) or math.max(0, limit - own.held) end
+        if d and market > 0 and limit <= 0 and flat[1] and flat[1] <= net * 0.85 then
+          out[#out + 1] = { id = id, low = flat[1], usual = not empty and low or nil, list = math.floor(resale + 0.5), units = 0,
+            profit = 0, conf = 0, gone = true, why = string.format("You have %d", own.held), sellAt = other, reasons = {},
+            own = own, there = there, fresh = true }
         end
         local units, profit, first, top = 0, 0, nil, nil
         for i = 1, #flat, 2 do
@@ -341,15 +484,14 @@ local function scanFlips(here, books, official)
         local keep = units > 0 and (gear or (profit >= MIN_PROFIT and not (perDay < SLOW and resale < CHEAP)))
         if keep then
           out[#out + 1] = {
-            id = id, low = first, usual = math.floor(resale + 0.5), units = units, profit = profit,
+            id = id, low = first, usual = not empty and low or nil, list = math.floor(resale + 0.5),
+            own = own, there = there, spike = spike, fresh = true, units = units, profit = profit,
             conf = d and d[7] or 50, why = "Sell at " .. other, fromScan = true, sellAt = other,
-            volume = ns.VolumeOf(perDay),
+            volume = ns.VolumeOf(perDay), perDay = perDay,
             reasons = {
               string.format("From your scan %s: buy %d here, %s%s.", ns.Ago(books.t), units, ns.Money(first),
                 top ~= first and (" to " .. ns.Money(top)) or " each"),
-              string.format("At %s it sells for about %s (lowest there %s%s). After the %d%% cut you keep %s each.",
-                other, ns.Money(math.floor(resale + 0.5)), ns.Money(low), scanned and ", your scan" or "",
-                cut * 100, ns.Money(math.floor(net + 0.5))),
+              string.format("After the %d%% cut you keep %s each.", cut * 100, ns.Money(math.floor(net + 0.5))),
               string.format("About %s a day sell there at that price or more%s.", perDay >= 10 and
                 string.format("%d", math.floor(perDay + 0.5)) or string.format("%.1f", perDay),
                 d and "" or " (estimated from its average sale price)"),
@@ -368,27 +510,46 @@ end
 -- (the price gap after the cut times the units a day that sell there), from the companion's list
 local function loadConsumables()
   wipe(deals)
+  skipped, filteredOut = 0, 0
   local data = official()
   local list = data and type(data.consumables) == "table" and data.consumables[kind] or {}
   local missing = false
   for i, c in ipairs(list) do
     -- c = { item, sell at, buy from, buy to, sell for, net each, margin per mille, sold a day there at the price,
     --   units, profit, listed there at or under the price, 1 if sold out there, confidence }
+    local pass, loading = passesFilter(c[1])
+    if loading then missing = true end
+    if not pass then filteredOut = filteredOut + 1 else
     local name, quality, icon = itemInfo(c[1])
     if not name then missing = true end
+    -- where your own scan or search is newer, at either house, the row is worked out again from it
+    local f = ns.FreshFlip({ id = c[1], buyAt = kind, sellAt = c[2], buy = c[3], buyTo = c[4], sell = c[5], netEach = c[6],
+      margin = (c[7] or 0) / 1000, units = c[9] or 0, profit = c[10] or 0, perDay = c[8] or 0, ahead = c[11] or 0,
+      soldOut = c[12] == 1, share = 0.95, minProfit = 100 })
+    local noneHere = f.here and f.here.none
+    local w = not f.gone and ns.Worth(c[1], f.units, f.profit, f.perDay) or nil
+    if w and not w.ok then skipped = skipped + 1 else
     deals[#deals + 1] = {
+      worth = w, lot = w and w.per, score = w and w.worth * ns.ProvenFactor(f.own) or -1,
       rank = i, id = c[1], name = name or ("item " .. c[1]), named = name ~= nil, quality = quality, icon = icon,
-      sellAt = c[2], route = c[2] .. (c[12] == 1 and " (none)" or ""), buy = c[3], buyTo = c[4], sell = c[5],
-      netEach = c[6], margin = (c[7] or 0) / 1000, perDay = c[8] or 0, qty = c[9] or 0, dayProfit = c[10] or 0,
-      ahead = c[11] or 0, soldOut = c[12] == 1, cconf = c[13] or 0, volume = ns.VolumeOf(c[8] or 0),
+      sellAt = c[2], route = f.enough and string.format("Have %d", f.own.held) or f.gone and (noneHere and "None here" or "No profit") or c[2] .. (f.soldOut and " (none)" or ""),
+      buy = f.buy, buyTo = f.buyTo, sell = f.sell, list = f.list, spike = f.spike, own = f.own, enough = f.enough, netEach = f.netEach, margin = f.margin, perDay = c[8] or 0,
+      qty = f.units, dayProfit = f.profit, ahead = f.ahead or 0, soldOut = f.soldOut, cconf = c[13] or 0,
+      volume = ns.VolumeOf(c[8] or 0), gone = f.gone, noneHere = noneHere, here = f.here, there = f.there,
     }
+    end
+    end
   end
+  -- best first: what it makes less your time for the listings, lifted for items you already sell reliably
+  table.sort(deals, function(a, b) if a.score == b.score then return a.rank < b.rank end return a.score > b.score end)
+  for i, d in ipairs(deals) do d.rank = i end
   return missing
 end
 
 local function loadDeals()
   if view == "consumables" then return loadConsumables() end
   if view == "trades" then return loadTrades() end
+  if view == "auctions" then return loadAuctions() end
   if view == "items" then return loadItems() end
   if view == "outliers" then return loadOutliers() end
   if view == "history" then return loadHistory() end
@@ -396,7 +557,15 @@ local function loadDeals()
   local data = official()
   local list = data and type(data.deals) == "table" and data.deals[kind] or {}
   local missing = false
+  skipped, filteredOut = 0, 0
   local function add(id, fallback, row)
+    local pass, loading = passesFilter(id)
+    if loading then missing = true end
+    if not pass then filteredOut = filteredOut + 1; return end
+    if row.sellAt and not row.gone then              -- flips only: is it worth the listings it takes?
+      row.worth = ns.Worth(id, row.units, row.profit, row.perDay)
+      if not row.worth.ok then skipped = skipped + 1; return end
+    end
     local name, quality, icon = itemInfo(id, fallback)
     if not name then
       missing = true
@@ -414,11 +583,12 @@ local function loadDeals()
     for _, row in ipairs(scanFlips(kind, books, list)) do found[row.id] = true; add(row.id, nil, row) end
     for _, d in ipairs(list) do                      -- the hourly data's flips the scan no longer supports
       if not found[d[1]] and d[10] then
-        local flat = books.items[d[1]]
-        add(d[1], d[2], { low = flat and flat[1] or 0, usual = d[4] or 0, units = 0, profit = 0, conf = 0, gone = true,
+        local flat = ns.LatestLevels(d[1], kind)
+        local there = ns.LatestPrice(d[1], d[10])
+        add(d[1], d[2], { low = flat and flat[1] or 0, usual = there and there.low, there = there, sellAt = d[10], noneHere = not flat, units = 0, profit = 0, conf = 0, gone = true,
           why = flat and ("Gone (now " .. ns.Money(flat[1]) .. ")") or "Gone (none listed)",
           reasons = { "Your scan " .. ns.Ago(books.t) .. (flat and (" finds it at " .. ns.Money(flat[1])
-            .. " here, too dear to make 20s at " .. d[10] .. ".") or " finds none listed here any more.") } })
+            .. " here: less than 20s to make at " .. d[10] .. " for the number that sells.") or " finds none listed here any more.") } })
       end
     end
     list = {}
@@ -427,9 +597,10 @@ local function loadDeals()
     -- d = { itemID, name, lowest, sell for, units to buy, expected profit, confidence, why, {reasons},
     --   flips only: house to sell at, units a day sold there at the price or more, their value a day }
     local row = { low = d[3] or 0, usual = d[4] or 0, units = d[5] or 0, profit = d[6] or 0, conf = d[7] or 0,
-                  why = d[8] or "Dip", reasons = {}, volume = ns.VolumeOf(tonumber(d[11]) or 0), sellAt = d[10] }
+                  why = d[8] or "Dip", reasons = {}, volume = ns.VolumeOf(tonumber(d[11]) or 0), sellAt = d[10],
+                  perDay = tonumber(d[11]) or 0 }
     for _, r in ipairs(type(d[9]) == "table" and d[9] or {}) do row.reasons[#row.reasons + 1] = r end   -- a copy
-    recheck(row, d[1], d[10], snap)
+    recheck(row, d)
     add(d[1], d[2], row)
   end
   -- Crafts for this character's professions
@@ -458,7 +629,7 @@ local function loadDeals()
     end
   end
   -- one ranking for everything: expected profit times confidence, lifted for items that sell in bulk
-  local function score(d) return d.gone and -1 or d.profit * d.conf * (d.volume and d.volume.boost or 1) end
+  local function score(d) return d.gone and -1 or (d.worth and d.worth.worth * ns.ProvenFactor(d.own) or d.profit) * d.conf * (d.volume and d.volume.boost or 1) end
   table.sort(deals, function(a, b) return score(a) > score(b) end)
   for i, d in ipairs(deals) do d.rank = i end
   return missing
@@ -574,23 +745,46 @@ local function perDayText(v)
   return string.format("%.1f", v)
 end
 
+-- The lowest price at the house to sell at: "none" when it is sold out there, orange for a price spike
+local function setPriceThere(fs, price, spike)
+  fs:SetText(price and ns.Money(price) or "none")
+  if spike then fs:SetTextColor(1, 0.55, 0.2) else fs:SetTextColor(1, 1, 1) end
+end
+
 local function fillConsumableRow(row, d)
   local cells = row.cells.consumables
   cells.route:SetText(d.route)
-  if d.soldOut then cells.route:SetTextColor(0.3, 1, 0.3) else cells.route:SetTextColor(1, 1, 1) end
-  cells.buy:SetText(ns.Money(d.buy))
-  cells.sell:SetText(ns.Money(d.sell))
-  cells.margin:SetText(ns.Percent(d.margin))
+  if d.gone then cells.route:SetTextColor(0.6, 0.6, 0.6)
+  elseif d.soldOut then cells.route:SetTextColor(0.3, 1, 0.3) else cells.route:SetTextColor(1, 1, 1) end
+  cells.buy:SetText(d.noneHere and "none" or ns.Money(d.buy))
+  setPriceThere(cells.sell, d.sell, d.spike)
+  cells.margin:SetText(d.gone and "-" or ns.Percent(d.margin))
   cells.perDay:SetText(perDayText(d.perDay))
   if d.volume then cells.perDay:SetTextColor(unpack(d.volume.color)) else cells.perDay:SetTextColor(1, 1, 1) end
   cells.qty:SetText(tostring(d.qty))
+  cells.lot:SetText(d.lot and ns.Money(d.lot) or "-")
   cells.dayProfit:SetText(ns.Money(d.dayProfit))
   cells.cconf:SetText(tostring(d.cconf))
   cells.cconf:SetTextColor(confColor(d.cconf))
 end
 
+local function fillAuctionRow(row, d)
+  local cells, g, look = row.cells.auctions, d.auction, SPOTS[d.where]
+  cells.house:SetText(d.house)
+  cells.left:SetText(g.count > 1 and string.format("%d (%d)", d.left, g.count) or tostring(d.left))
+  cells.yours:SetText(d.yours and ns.Money(d.yours) or "no buyout")
+  cells.lowest:SetText(d.lowest and ns.Money(d.lowest) or "-")
+  cells.ahead:SetText(g.ahead and g.ahead .. (g.more and "+" or "") or "?")
+  cells.daily:SetText(d.daily and perDayText(d.daily) or "?")
+  cells.ends:SetText(d.ends and hours(d.ends) or "?")
+  cells.spot:SetText(look[1])
+  for _, key in ipairs({ "yours", "ahead", "spot" }) do cells[key]:SetTextColor(look[2], look[3], look[4]) end
+  row.tint:SetColorTexture(look[2], look[3], look[4], d.where == "unknown" and 0.04 or 0.13)
+end
+
 local function fillTradeRow(row, d)
   local cells = row.cells.trades
+  cells.t:SetText(date("%d %b %H:%M", d.t))
   cells.bought:SetText(tostring(d.bought))
   cells.paid:SetText(ns.Money(d.paid))
   cells.soldN:SetText(tostring(d.soldN))
@@ -703,14 +897,16 @@ local function update()
     else
       row:Hide()
     end
+    row.tint:SetShown(d ~= nil and view == "auctions")
+    if d and view == "auctions" then fillAuctionRow(row, d) end
     if d and view == "trades" then fillTradeRow(row, d) end
     if d and view == "items" then fillItemRow(row, d) end
     if d and view == "outliers" then fillOutlierRow(row, d) end
     if d and view == "history" then fillHistoryRow(row, d) end
     if d and view == "consumables" then fillConsumableRow(row, d) end
     if d and view == "deals" then
-      row.cells.low:SetText(ns.Money(d.low))
-      row.cells.usual:SetText(ns.Money(d.usual))
+      row.cells.low:SetText(d.noneHere and "none" or ns.Money(d.low))
+      setPriceThere(row.cells.usual, d.usual, d.spike)
       row.cells.units:SetText(tostring(d.units))
       row.cells.profit:SetText(ns.Money(d.profit))
       row.cells.conf:SetText(tostring(d.conf))
@@ -725,16 +921,22 @@ local function update()
   local data = official()
   local house = data and data.houses and data.houses[kind]
   local age = house and ns.Ago(house.snapshot)
+  -- your own full scan, at this house or the one to sell at, when it is newer than the hourly prices
+  local newest = age
+  for _, k in ipairs(KINDS) do
+    local scan = ns.FreshScan(k)
+    if scan and (k == kind or newest == age) then newest = string.format("your %s scan %s", k, ns.Ago(scan.t)) end
+  end
   -- deals more than 2 hours old: say so, in red (play mode writes new ones; /reload loads them)
   local stale = house and house.snapshot and ns.now() - house.snapshot > 2 * 3600 and view == "deals" and not scanUsed
   panel.status:SetTextColor(stale and 1 or 1, stale and 0.35 or 0.82, stale and 0.3 or 0)
   if view == "consumables" then
-    panel.status:SetText(house and string.format("Buy at %s - %d consumable flip%s - %s", kind, n, n == 1 and "" or "s",
-      age) or "No price data loaded")
+    panel.status:SetText(house and string.format("Buy at %s - %d flip%s - %s", kind, n, n == 1 and "" or "s",
+      newest) or "No price data loaded")
     panel.empty:SetText(n > 0 and "" or "No consumable flips from this auction house right now.\n"
       .. "Try the other house with the buttons on the right, or start play mode and /reload.")
   elseif view == "outliers" then
-    panel.status:SetText(house and string.format("%s - %d outlier%s - %s", kind, n, n == 1 and "" or "s", age)
+    panel.status:SetText(house and string.format("%s - %d outlier%s - %s", kind, n, n == 1 and "" or "s", newest)
       or "No price data loaded")
     panel.empty:SetText(n > 0 and "" or "Nothing unusual at this auction house right now.\n"
       .. "Outliers: none listed where it usually sells 100+ a day, or a price far above or below the usual.")
@@ -745,6 +947,17 @@ local function update()
     panel.totals:SetText(n > 0 and historyTotals() or "")
     panel.empty:SetText(n > 0 and "" or "No sales or purchases yet.\nPurchases are tracked as you make them; sales come "
       .. "from your \"Auction successful\" mail,\nso open your mailbox to bring them in.")
+  elseif view == "auctions" then
+    local count, seen = { lowest = 0, some = 0, many = 0, unknown = 0 }, nil
+    for _, d in ipairs(deals) do
+      count[d.where] = count[d.where] + 1
+      if d.auction.seen and (not seen or d.auction.seen < seen) then seen = d.auction.seen end
+    end
+    panel.status:SetText(n == 0 and "My auctions - none up" or string.format(
+      "|cff4dff4d%d lowest|r, |cffffd100%d with some ahead|r, |cffff594d%d with many ahead|r%s%s", count.lowest, count.some, count.many,
+      count.unknown > 0 and string.format(", %d can't tell", count.unknown) or "", seen and " - seen " .. ns.Ago(seen) or ""))
+    panel.empty:SetText(n > 0 and "" or "You have no auctions up, or the addon hasn't seen them yet.\n"
+      .. "Open the auction house once: it reads your list by itself.")
   elseif view == "trades" then
     panel.status:SetText(tradesStatus())
     panel.totals:SetText(tradesTotals())
@@ -766,6 +979,15 @@ local function update()
       crafts > 0 and string.format(" (%d craft%s)", crafts, crafts == 1 and "" or "s") or "", age))
     panel.empty:SetText("")
   end
+  if n == 0 and filteredOut > 0 and FILTER_VIEW[view] then
+    panel.empty:SetText(string.format("No deals for: %s.\n%d other%s hidden by the filter below the list. Click All to see them.",
+      filterText(), filteredOut, filteredOut == 1 and "" or "s"))
+  end
+  if panel.updateFilters then panel.updateFilters() end
+  if panel.hint then
+    panel.hint:SetText(skipped > 0 and (view == "deals" or view == "consumables") and string.format(
+      "%d left out: too little per listing (/pb worth).", skipped) or view == "auctions" and "Red: more ahead of yours than sell in a day. Click a row for more." or "Click a column to sort. /reload loads new prices.")
+  end
   panel.empty:SetShown(n == 0)
   local hasAuctionator = auctionatorAPI() ~= nil
   panel.totals:SetShown(IS_TRADE_VIEW[view] == true)
@@ -781,12 +1003,16 @@ local function update()
     panel.status:SetPoint("LEFT", panel.lastViewButton, "RIGHT", 10, 0)
   end
   -- stop short of the auction house buttons on the right: a long status ends in "..." instead of overlapping
-  panel.status:SetPoint("RIGHT", panel, "RIGHT", -195, 0)
+  panel.status:SetPoint("RIGHT", panel, "RIGHT", ANY_HOUSE[view] and -10 or -168, 0)
   panel.status:SetJustifyH("LEFT")
   if panel.status.SetWordWrap then panel.status:SetWordWrap(false) end
   local age = ns.PricesAge()
   if panel.reload then panel.reload:SetShown(view == "deals" and age ~= nil and age > ns.STALE_AFTER) end
   if panel.hint then panel.hint:SetShown(not IS_TRADE_VIEW[view]) end   -- the totals line needs the whole width
+  local at, of = ns.CheckProgress()
+  panel.check:SetShown(view == "auctions" and atAH and n > 0)
+  panel.check:SetEnabled(at == nil)
+  panel.check:SetText(at and string.format("Checking %d of %d", at, of) or "Check prices now")
   panel.searchAll:SetShown(view == "deals" and n > 0 and hasAuctionator and atAH)
   panel.saveList:SetShown(view == "deals" and n > 0 and hasAuctionator)
   panel.saveList:ClearAllPoints()
@@ -819,7 +1045,7 @@ local function refresh()
     local b = panel.kindButtons[k]
     local present = false
     for _, have in ipairs(kinds) do if have == k then present = true end end
-    b:SetShown(present and #kinds > 1)
+    b:SetShown(present and #kinds > 1 and not ANY_HOUSE[view])
     b:SetEnabled(k ~= kind)
     if present then
       b:ClearAllPoints()
@@ -840,6 +1066,17 @@ local function queueRefresh()
     if panel and panel:IsVisible() and waitingForNames then
       refresh()
     end
+  end)
+end
+
+-- A search found new prices: redraw the open list, at most once a second (a big search answers in many parts)
+local pricesQueued = false
+function ns.PricesChanged()
+  if pricesQueued or not panel or not panel:IsVisible() or not C_Timer then return end
+  pricesQueued = true
+  C_Timer.After(1, function()
+    pricesQueued = false
+    if panel:IsVisible() then refresh() end
   end)
 end
 
@@ -897,8 +1134,51 @@ local function createHeader(parent, columns)
   return header
 end
 
--- The reasons behind one row, in a panel beside the list. Click the row again to close it.
+-- One of your auctions, in words: { text, r, g, b } lines
+function ns.AuctionText(g)
+  local out = {}
+  local function add(text, r, gr, b) out[#out + 1] = { text, r or 0.9, gr or 0.9, b or 0.9 } end
+  local look = SPOTS[g.spot]
+  add(string.format("%d at %s for %s each%s.", g.units, g.kind, g.price and ns.Money(g.price) or "no buyout",
+    g.count > 1 and string.format(", in %d auctions", g.count) or ""), 1, 0.82, 0)
+  if g.spot == "lowest" then
+    add("Nobody is cheaper than yours.", look[2], look[3], look[4])
+    if (g.same or 0) > 0 then add(string.format("Others have %d at the same price.", g.same)) end
+  elseif g.spot == "unknown" then
+    add(not g.price and "It has no buyout price to compare." or g.versions and "Cheaper ones are listed, but this gear comes in "
+      .. "several versions (\"of the Monkey\") and they may be another one. Check prices now looks at yours only."
+      or g.t and "You have a cheaper one up yourself, and how many others are in between isn't known. Do a full scan or "
+      .. "use Check prices now." or "No prices for it yet.", look[2], look[3], look[4])
+  else
+    add(g.ahead and string.format("%s%d listed cheaper than yours, from %s. They sell first.", g.more and "At least " or "", g.ahead,
+      ns.Money(g.rival)) or string.format("The lowest is %s. How many are cheaper than yours isn't in the hourly prices: do a full "
+      .. "scan or use Check prices now.", ns.Money(g.rival)), look[2], look[3], look[4])
+    if g.perDay and g.ahead and g.perDay > 0 then
+      add(g.spot == "many" and string.format("Only about %s sell a day there, so yours will probably come back unsold.", perDayText(g.perDay))
+        or string.format("About %s sell a day there, so yours can still sell.", perDayText(g.perDay)))
+    end
+    add(string.format("To be the lowest again: cancel it and list at %s. Cancelling loses the deposit.", ns.Money(math.max(1, g.rival - 1))))
+  end
+  if g.t then add("Prices from " .. ns.Ago(g.t) .. ".", 0.7, 0.7, 0.7) end
+  return out
+end
+
 local whyTip, whyFor
+-- The actual price at the other house and where it came from, and what your own sales say about how many to buy
+local function addFlipLines(d)
+  if d.worth then whyTip:AddLine(ns.WorthText(d.worth), 0.9, 0.9, 0.9, true) end
+  if d.there and d.there.low then
+    whyTip:AddLine(string.format("Lowest at %s: %s (%s%s).%s", d.sellAt, ns.Money(d.there.low), d.there.mine and "your scan, "
+      or "", ns.Ago(d.there.t), d.spike and " That is far above what it usually sells for, so the profit is worked out on "
+      .. "the usual price." or ""), 0.9, 0.9, 0.9, true)
+  elseif d.sellAt then
+    whyTip:AddLine("None listed at " .. d.sellAt .. " now, so yours would set the price.", 0.9, 0.9, 0.9, true)
+  end
+  local own = d.sellAt and ns.OwnSalesText(d.own, d.sellAt)
+  if own then whyTip:AddLine(own, 0.6, 0.85, 1, true) end
+end
+
+-- The reasons behind one row, in a panel beside the list. Click the row again to close it.
 local function showWhy(row)
   local d = row.deal
   if not d then return end
@@ -913,8 +1193,9 @@ local function showWhy(row)
   if whyTip.SetMinimumWidth then whyTip:SetMinimumWidth(340) end
   whyTip:SetText(d.name, 1, 1, 1)
   if view == "deals" then
-    whyTip:AddLine(string.format("%s - buy %d, sell for %s, profit about %s (confidence %d)", d.why or "Deal",
-      d.units or 0, ns.Money(d.usual), ns.Money(d.profit), d.conf or 0), 1, 0.82, 0, true)
+    whyTip:AddLine(string.format("%s - buy %d, list at %s, profit about %s (confidence %d)", d.why or "Deal",
+      d.units or 0, ns.Money(d.list or d.usual), ns.Money(d.profit), d.conf or 0), 1, 0.82, 0, true)
+    addFlipLines(d)
     for _, r in ipairs(d.reasons or {}) do
       local warn = r:find("^Warning") or r:find("^Risk")
       whyTip:AddLine(" ")
@@ -944,9 +1225,18 @@ local function showWhy(row)
     whyTip:AddLine(" ")
     whyTip:AddLine("Bought it and the addon didn't notice? Right-click the row.", 0.5, 0.5, 0.5, true)
   elseif view == "consumables" then
-    whyTip:AddLine(string.format("Buy %d here at %s%s, sell at %s for %s: %s each after the cut (%s), %s in all",
-      d.qty, ns.Money(d.buy), d.buyTo ~= d.buy and (" to " .. ns.Money(d.buyTo)) or "", d.sellAt, ns.Money(d.sell),
+    if d.enough then
+      whyTip:AddLine("You already have enough of this to sell.", 1, 0.82, 0, true)
+    elseif d.gone then
+      whyTip:AddLine(d.noneHere and "None are listed here now, by your scan." or string.format("No profit at the newest "
+        .. "prices: it costs %s here and would sell for about %s at %s.", ns.Money(d.buy), ns.Money(d.list), d.sellAt),
+        1, 0.82, 0, true)
+    else
+    whyTip:AddLine(string.format("Buy %d here at %s%s, list at %s for %s: %s each after the cut (%s), %s in all",
+      d.qty, ns.Money(d.buy), d.buyTo ~= d.buy and (" to " .. ns.Money(d.buyTo)) or "", d.sellAt, ns.Money(d.list),
       ns.Money(d.netEach), ns.Percent(d.margin), ns.Money(d.dayProfit)), 1, 0.82, 0, true)
+    end
+    addFlipLines(d)
     whyTip:AddLine(" ")
     whyTip:AddLine(string.format("About %s a day sell at %s at that price or more. %s",
       perDayText(d.perDay), d.sellAt, d.soldOut and "None are listed there right now, so yours would set the price: "
@@ -1020,6 +1310,13 @@ local function showWhy(row)
           "-" .. ns.Money(t.cost or 0), 0.9, 0.9, 0.9, 1, 0.6, 0.4)
       end
     end
+  elseif view == "auctions" then
+    for _, l in ipairs(ns.AuctionText(d.auction)) do whyTip:AddLine(l[1], l[2], l[3], l[4], true) end
+    local timing = ns.TimingText(d.id, d.house)
+    if timing then
+      whyTip:AddLine(" ")
+      whyTip:AddLine(timing, 0.6, 0.85, 1, true)
+    end
   elseif view == "trades" then
     local t = d.trade
     local when = date and date("%a %d %b %H:%M", t.t) or tostring(t.t)
@@ -1067,6 +1364,9 @@ local function createRow(parent, i)
     bg:SetAllPoints()
     bg:SetColorTexture(1, 1, 1, 0.03)
   end
+  row.tint = row:CreateTexture(nil, "BORDER")             -- My auctions: green, yellow or red
+  row.tint:SetAllPoints()
+  row.tint:Hide()
   local hl = row:CreateTexture(nil, "HIGHLIGHT")
   hl:SetAllPoints()
   hl:SetColorTexture(1, 1, 1, 0.08)
@@ -1114,7 +1414,7 @@ local function createRow(parent, i)
     if not self.deal then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetItemByID(self.deal.id)
-    GameTooltip:AddLine("Click for why it is listed", 0.5, 0.8, 1)
+    GameTooltip:AddLine(view == "auctions" and "Click to see where yours stands" or "Click for why it is listed", 0.5, 0.8, 1)
     if atAuctionHouse() then GameTooltip:AddLine("Shift-click to search for it in the Buy tab", 0.5, 0.8, 1) end
     GameTooltip:Show()
   end)
@@ -1186,7 +1486,7 @@ local function createPanel()
     prevTrade = b
   end
 
-  panel.status = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+  panel.status = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
   panel.status:SetPoint("LEFT", prevView, "RIGHT", 10, 0)
 
   -- shown when the loaded prices are over an hour old: play mode has newer ones on disk, a reload loads them
@@ -1207,7 +1507,7 @@ local function createPanel()
   panel.kindButtons = {}                 -- placed in refresh(), so there is no gap for a missing house
   for _, k in ipairs(KINDS) do
     local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    b:SetSize(90, 22)
+    b:SetSize(76, 22)
     b:SetText(k)
     b:SetScript("OnClick", function() kind = k; ns.HideWhy(); refresh() end)
     b:Hide()
@@ -1239,6 +1539,20 @@ local function createPanel()
   panel.totals:SetJustifyH("LEFT")
   panel.totals:Hide()
 
+  panel.check = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  panel.check:SetSize(150, 22)
+  panel.check:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 8)
+  panel.check:SetScript("OnClick", function() ns.CheckMyAuctions(); update() end)
+  panel.check:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Check prices now")
+    GameTooltip:AddLine("Searches for each thing you have up at this auction house and brings the colours up to date. "
+      .. "It only looks: it never buys, cancels or lists anything.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  panel.check:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  panel.check:Hide()
+
   panel.searchAll = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
   panel.searchAll:SetSize(200, 22)
   panel.searchAll:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 8)
@@ -1261,6 +1575,63 @@ local function createPanel()
   panel.saveList:SetScript("OnLeave", function() GameTooltip:Hide() end)
   panel.saveList:Hide()
 
+  -- the filter row, between the list and the bottom buttons
+  panel.filterButtons = {}
+  local prevFilter
+  for _, f in ipairs(FILTERS) do
+    local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    b:SetSize(f.key == "all" and 45 or 68, 20)
+    if prevFilter then b:SetPoint("LEFT", prevFilter, "RIGHT", 3, 0) else b:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 33) end
+    b:SetText(f.label)
+    b:SetScript("OnClick", function() ns.SetDealFilter(f.key) end)
+    panel.filterButtons[f.key] = b
+    prevFilter = b
+  end
+  local function label(text, after, gap)
+    local fs = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    fs:SetPoint("LEFT", after, "RIGHT", gap, 0)
+    fs:SetText(text)
+    return fs
+  end
+  local function levelBox(which, after)
+    local box = CreateFrame("EditBox", nil, panel, "InputBoxTemplate")
+    box:SetSize(28, 20)
+    box:SetPoint("LEFT", after, "RIGHT", 10, 0)
+    box:SetAutoFocus(false)
+    box:SetNumeric(true)
+    box:SetMaxLetters(2)
+    box:SetScript("OnTextChanged", function(self, typed)
+      if not typed then return end
+      local _, range = filterState()
+      range[which] = tonumber(self:GetText())
+      ns.HideWhy()
+      refresh()
+    end)
+    box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+    box:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_TOP")
+      GameTooltip:SetText("Level needed to use it")
+      GameTooltip:AddLine("45 to 45 shows only level 45. Leave the second box empty for 45 and up.", 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return box
+  end
+  panel.levelLabel = label("Level", prevFilter, 12)
+  panel.levelMin = levelBox("min", panel.levelLabel)
+  panel.levelTo = label("to", panel.levelMin, 6)
+  panel.levelMax = levelBox("max", panel.levelTo)
+  panel.updateFilters = function()
+    local f, range = filterState()
+    local on = FILTER_VIEW[view] == true
+    for key, b in pairs(panel.filterButtons) do b:SetShown(on); b:SetEnabled(key ~= f.key) end
+    local levels = on and f.levels == true
+    for _, w in ipairs({ panel.levelLabel, panel.levelMin, panel.levelTo, panel.levelMax }) do w:SetShown(levels) end
+    if not panel.levelMin:HasFocus() then panel.levelMin:SetText(range.min and tostring(range.min) or "") end
+    if not panel.levelMax:HasFocus() then panel.levelMax:SetText(range.max and tostring(range.max) or "") end
+  end
+
   panel.hint = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
   panel.hint:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -12, 14)
   panel.hint:SetText("Click a column to sort. /reload loads new prices.")
@@ -1268,6 +1639,19 @@ local function createPanel()
   panel:SetScript("OnShow", refresh)
   panel:SetScript("OnHide", function() ns.HideWhy() end)
   ns.SetDealsView(view)
+end
+
+-- Show one type of item: "all", "food", "elixirs", "potions", "recipes" or "gear", with levels if given.
+-- Recipes and gear are only in the Deals list, so choosing them from Consumables goes there.
+function ns.SetDealFilter(key, min, max)
+  local _, _, st = filterState()
+  st.type = key
+  local f, range = filterState()
+  if min or max then range.min, range.max = min, max end
+  if panel then panel.levelMin:ClearFocus(); panel.levelMax:ClearFocus() end
+  ns.HideWhy()
+  if panel and panel.scroll.ScrollBar then pcall(panel.scroll.ScrollBar.SetValue, panel.scroll.ScrollBar, 0) end
+  if f.dealsOnly and view ~= "deals" then ns.SetDealsView("deals") else ns.RefreshDeals() end
 end
 
 function ns.RefreshDeals() if panel and panel:IsVisible() then refresh() end end
@@ -1311,6 +1695,7 @@ end
 function ns.SetDealsView(name)
   if not VIEWS[name] then return end
   view = name
+  if name == "consumables" and filterState().dealsOnly then ns.db.settings.filter.type = "all" end
   sortKey, sortDesc = DEFAULT_SORT[name][1], DEFAULT_SORT[name][2]
   ns.HideWhy()
   if not panel then return end

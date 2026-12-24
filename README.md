@@ -192,8 +192,28 @@ Only items selling 10+ a day (consumables 150+) with 10+ hours of recorded sale 
 Deals window's **Outliers** view, on tooltips, under **Flips > Outliers** on the phone, and as phone alerts (empty
 houses, and high prices for items you've bought before).
 
+**In the game's Deals window:**
+- **Price there** is the lowest price at the house you'd sell at, from your scan when that is newer. Profit assumes you
+  list 1c under it, or at the usual price when that lowest price is far above normal (orange).
+- **How many to buy** is limited to about 2 days of your own sales of the item, less what you still hold.
+- **Worth your time:** each listing counts as 10 silver of your time, and flips that earn less than that are left out.
+  `/pb worth 20` changes it (in silver); `/pb worth 0` shows everything.
+- **Filters** under the list: food, elixirs, potions, recipes or gear, and the level needed to use them.
+
 **Consumables** (and ammunition) selling under **150 a day** at the house you'd sell at are left out of every
 trade list: the Consumables list, the flips, and the flips your own scan works out.
+
+### My auctions
+The Deals window's **My auctions** tab (or `/pb auctions`) shows what you have up at both auction houses:
+- **Green:** nobody is cheaper than you.
+- **Yellow:** some are listed cheaper, but no more than sell in a day there.
+- **Red:** more are cheaper than sell in a day (and more than 3), so yours will probably come back unsold.
+- **Grey:** it can't tell. Click the row to see why.
+
+The ones furthest behind are on top. Click a row for how many are ahead, and the price that would make yours the lowest.
+Your own cheaper auctions never count as ahead of you. At the auction house, **Check prices now** searches for each thing
+you have up there and brings the colours up to date. Without it they are as new as your last scan, search or the hourly
+prices; the hourly prices only say that someone is cheaper, not how many (**?**). It never cancels or lists anything.
 
 ### Your sales history
 The Deals window's **My trades** has three views (buttons at the top): **Each trade**, **By item** and **By day**.
