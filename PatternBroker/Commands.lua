@@ -153,6 +153,7 @@ local function help()
   ns.Print("/pb status - what data is loaded")
   ns.Print("/pb scan - full auction house scan (at the auction house)")
   ns.Print("/pb deals - open or close the Deals window (works anywhere)")
+  ns.Print("/pb auctions - your auctions, and how many are listed cheaper than each")
   ns.Print("/pb worth 10 - leave out flips that make under 10 silver per listing")
   ns.Print("/pb list - top 10 deals in chat")
   ns.Print("/pb sales - your latest sales, purchases and expiries")
@@ -172,6 +173,7 @@ SlashCmdList.PATTERNBROKER = function(msg)
   elseif cmd == "status" then status()
   elseif cmd == "deals" then
     if ns.ToggleDealsWindow then ns.ToggleDealsWindow() else deals() end
+  elseif cmd == "auctions" then ns.ShowView("auctions")
   elseif cmd == "worth" then
     local silver = tonumber((msg or ""):match("%S+%s+([%d%.]+)"))
     if silver then

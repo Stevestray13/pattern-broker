@@ -50,7 +50,7 @@ end)
 
 wow.check("the deals window opens on every view", function()
   ns.ToggleDealsWindow()
-  for _, view in ipairs({ "consumables", "deals", "outliers", "trades" }) do ns.ShowView(view) end
+  for _, view in ipairs({ "consumables", "deals", "outliers", "trades", "auctions" }) do ns.ShowView(view) end
 end)
 
 wow.check("a full scan (also Auctionator's) is saved with its price levels", function()
@@ -400,6 +400,94 @@ wow.check("filters: one type of item, by the level needed to use it", function()
   ns.SetDealFilter("all"); assert(#ns.DealRows() >= 6)
 end)
 
+-- what the game lists as yours: { auction, item, units, price each, suffix }
+local function up(...)
+  local list = { ... }
+  C_AuctionHouse.GetNumOwnedAuctions = function() return #list end
+  C_AuctionHouse.GetOwnedAuctionInfo = function(i)
+    local a = list[i]
+    return { auctionID = a[1], itemKey = { itemID = a[2], itemSuffix = a[5] or 0 }, quantity = a[3], buyoutAmount = a[4], timeLeftSeconds = 7200, status = 0 }
+  end
+  wow.fire("OWNED_AUCTIONS_UPDATED")
+end
+local function spots()
+  ns.ShowView("auctions")
+  local out = {}
+  for _, r in ipairs(ns.DealRows()) do out[#out + 1] = r.where .. ":" .. (r.ahead or "?") end
+  return table.concat(out, " ")
+end
+local function isSpots(want) local got = spots(); assert(got == want, "wanted " .. want .. ", got " .. got) end
+local function words(row)
+  local t = {}
+  for _, l in ipairs(ns.AuctionText(row.auction)) do t[#t + 1] = l[1] end
+  return table.concat(t, " ")
+end
+
+wow.check("My auctions: green when lowest, yellow with some ahead, red with more than sell in a day", function()
+  fresh(potion())                                                    -- potions: Horde sells few or many a day
+  local day = ns.Official(3928, "Horde").soldPerDay
+  local lots = math.floor(day) + 50
+  scanned("Horde", { [3928] = { 200, 20, 210, 40, 220, lots, 230, 5 } })
+  up({ 1, 3928, 20, 200 })
+  isSpots("lowest:0")                                                -- the 20 at 200 are yours
+  up({ 1, 3928, 20, 210 })
+  isSpots("some:20")
+  assert(words(ns.DealRows()[1]):find("list at " .. ns.Money(199), 1, true), words(ns.DealRows()[1]))
+  up({ 1, 3928, 20, 230 })
+  isSpots("many:" .. 60 + lots)
+end)
+
+wow.check("My auctions: your own cheaper ones aren't ahead of you, and the same price is one row", function()
+  fresh(potion())
+  scanned("Horde", { [3928] = { 200, 20, 210, 40, 220, 5 } })
+  up({ 1, 3928, 20, 200 }, { 2, 3928, 10, 210 }, { 3, 3928, 10, 210 })
+  isSpots("lowest:0 lowest:0")
+  local two
+  for _, r in ipairs(ns.DealRows()) do if r.yours == 210 then two = r end end
+  assert(two.left == 20 and two.auction.count == 2 and two.auction.same == 20, "20 of the 40 at 210 are others'")
+  up({ 1, 3928, 20, 200 }, { 2, 3928, 10, 220 })
+  isSpots("some:40 lowest:0")
+end)
+
+wow.check("My auctions: hourly prices alone say cheaper ones exist, not how many", function()
+  fresh(potion())
+  local low = ns.Official(3928, "Horde").low
+  up({ 1, 3928, 20, low + 10 })
+  isSpots("some:?")
+  up({ 1, 3928, 20, low })
+  isSpots("lowest:0")
+  up({ 1, 3928, 20, low }, { 2, 3928, 20, low + 10 })                -- the lowest is your own
+  isSpots("unknown:? lowest:0")
+  up({ 5, 999999, 1, 500 })                                          -- never seen for sale
+  isSpots("unknown:?")
+end)
+
+wow.check("My auctions: a search brings it up to date, even when the hourly prices are newer than your scan", function()
+  fresh(potion())
+  up({ 1, 3928, 20, 300 })
+  C_AuctionHouse.GetNumCommoditySearchResults = function() return 3 end
+  C_AuctionHouse.GetCommoditySearchResultInfo = function(_, i) return { unitPrice = 280 + i * 10, quantity = 7 } end   -- 290, 300, 310
+  wow.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 3928)
+  isSpots("some:7")
+  up({ 1, 3928, 20, 290 })
+  isSpots("lowest:0")
+  wow.fire("AUCTION_CANCELED", 1)
+  isSpots("")
+  up({ 2, 2589, 20, 1 })
+  assert(not ns.db.myBooks.Horde["3928:0"], "prices of what you no longer have up are dropped")
+end)
+
+wow.check("My auctions: another version of random-suffix gear doesn't count as cheaper", function()
+  fresh(potion())
+  scanned("Horde", { [15000] = { 500, 1, 900, 1 } })
+  up({ 1, 15000, 1, 900, 7 })
+  isSpots("unknown:?")
+  C_AuctionHouse.GetNumItemSearchResults = function() return 1 end
+  C_AuctionHouse.GetItemSearchResultInfo = function() return { buyoutAmount = 900, quantity = 1 } end
+  wow.fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 15000, itemSuffix = 7 })
+  isSpots("lowest:0")
+end)
+
 -- timers that wait, for scans that arrive in parts
 local queue
 local function clock()
@@ -450,6 +538,30 @@ wow.check("a scan the server ignores is said to have failed", function()
   wow.prints = {}
   for _, t in ipairs(queue) do if t[1] >= 30 then t[2]() end end
   assert(table.concat(wow.prints):find("No answer to the full scan"))
+end)
+
+wow.check("Check prices now searches once for each thing you have up here, and copes with no answer", function()
+  fresh(potion())
+  clock()
+  wow.fire("AUCTION_HOUSE_SHOW")
+  up({ 1, 3928, 20, 300 }, { 2, 3928, 20, 310 }, { 3, 2589, 20, 500 })
+  ns.db.myAuctions[9] = { item = 777, qty = 1, price = 5, kind = "Blackwater", posted = NOW, expires = NOW + 7200 }   -- not here
+  local asked, ready = {}, false
+  C_AuctionHouse.IsThrottledMessageSystemReady = function() return ready end
+  C_AuctionHouse.SendSearchQuery = function(key) asked[#asked + 1] = key.itemID end
+  C_AuctionHouse.GetNumCommoditySearchResults = function() return 1 end
+  C_AuctionHouse.GetCommoditySearchResultInfo = function() return { unitPrice = 290, quantity = 7 } end
+  wow.prints = {}
+  ns.CheckMyAuctions()
+  assert(#asked == 0, "waits until the server is ready")
+  ready = true; tick()
+  assert(#asked == 1 and ns.CheckProgress() == 1)
+  wow.fire("COMMODITY_SEARCH_RESULTS_UPDATED", 424242)               -- somebody else's search
+  assert(#asked == 1)
+  wow.fire("COMMODITY_SEARCH_RESULTS_UPDATED", asked[1])
+  for _ = 1, 4 do tick() end                                         -- the second never answers
+  assert(#asked == 2 and asked[1] ~= asked[2], "each once: " .. table.concat(asked, " "))
+  assert(not ns.CheckProgress() and table.concat(wow.prints):find("1 didn't answer"), table.concat(wow.prints))
 end)
 
 wow.finish()
