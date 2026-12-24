@@ -361,13 +361,13 @@ end)
 
 wow.check("filters: one type of item, by the level needed to use it", function()
   local p = potion()
-  local kinds = { [1] = { 0, 5, 45 }, [2] = { 0, 5, 35 }, [3] = { 0, 2, 45 }, [4] = { 9, 5, 0 }, [5] = { 4, 4, 54 }, [3928] = { 0, 1, 35 } }
+  local kinds = { [1] = { 0, 5, 45 }, [2] = { 0, 5, 35 }, [3] = { 0, 2, 45 }, [4] = { 9, 5, 0 }, [5] = { 4, 4, 54 }, [6] = { 6, 2, 40 }, [3928] = { 0, 1, 35 } }
   for id in pairs(kinds) do
     if id ~= 3928 then
       p.houses.Horde.items[id] = { 1000, 1000, 500, 1000, 1000, 500, nil, nil, 176, 14 }
       p.houses.Blackwater.items[id] = { 9000, 9000, 500, 9000, 9000, 500, nil, nil, 176, 14, nil, 9, 9, 9000, 9000, 9000, NOW }
       table.insert(p.deals.Horde, { id, "Item " .. id, 1000, 9000, 20, 133000, 90, "Sell at Blackwater", {}, "Blackwater", 200, 1800000 })
-      if kinds[id][1] == 0 then table.insert(p.consumables.Horde, { id, "Blackwater", 1000, 1000, 9000, 6650, 6650, 200, 20, 133000, 0, nil, 80 }) end
+      if kinds[id][1] == 0 or kinds[id][1] == 6 then table.insert(p.consumables.Horde, { id, "Blackwater", 1000, 1000, 9000, 6650, 6650, 200, 20, 133000, 0, nil, 80 }) end
     end
   end
   fresh(p)
@@ -390,8 +390,11 @@ wow.check("filters: one type of item, by the level needed to use it", function()
   ns.SetDealFilter("elixirs", 50); is("")
   ns.SetDealFilter("potions", 30, 40); is("3928")
   ns.SetDealFilter("food"); is("1")                                  -- each type keeps its own levels
+  ns.SetDealFilter("ammo"); is("6", "deals"); is("6", "consumables")
+  ns.SetDealFilter("ammo", 50); is("")
+  ns.SetDealFilter("ammo", 40, 40); is("6")
   ns.SetDealFilter("recipes"); is("4")                               -- chosen in Consumables: goes to Deals
-  is("1 2 3 3928", "consumables")                                    -- and back shows everything there
+  is("1 2 3 6 3928", "consumables")                                    -- and back shows everything there
   ns.SetDealFilter("gear", 50, 60); is("5")
   loaded = false
   ns.SetDealFilter("gear"); is("")                                                             -- level not loaded yet: not shown as a match

@@ -196,7 +196,7 @@ houses, and high prices for items you've bought before).
 - **How many to buy** is limited to about 2 days of your own sales of the item, less what you still hold.
 - **Worth your time:** each listing counts as 10 silver of your time, and flips that earn less than that are left out.
   `/pb worth 20` changes it (in silver); `/pb worth 0` shows everything.
-- **Filters** under the list: food, elixirs, potions, recipes or gear, and the level needed to use them.
+- **Filters** under the list: food, elixirs, potions, ammo, recipes or gear, and the level needed to use them.
 
 **Consumables** (and ammunition) selling under **150 a day** at the house you'd sell at are left out of every
 trade list: the Consumables list, the flips, and the flips your own scan works out.

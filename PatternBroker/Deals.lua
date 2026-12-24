@@ -231,6 +231,7 @@ local FILTERS = {               -- key, button, has levels, the game's item type
   { key = "food",    label = "Food",    levels = true, match = function(c, sub) return c == 0 and sub == 5 end },
   { key = "elixirs", label = "Elixirs", levels = true, match = function(c, sub) return c == 0 and (sub == 2 or sub == 3) end },
   { key = "potions", label = "Potions", levels = true, match = function(c, sub) return c == 0 and sub == 1 end },
+  { key = "ammo",    label = "Ammo",    levels = true, match = function(c) return c == 6 end },      -- arrows, bullets
   { key = "recipes", label = "Recipes", dealsOnly = true, match = function(c) return c == 9 end },
   { key = "gear",    label = "Gear",    levels = true, dealsOnly = true, match = function(c) return c == 2 or c == 4 end },
 }
@@ -1641,7 +1642,7 @@ local function createPanel()
   ns.SetDealsView(view)
 end
 
--- Show one type of item: "all", "food", "elixirs", "potions", "recipes" or "gear", with levels if given.
+-- Show one type of item: "all", "food", "elixirs", "potions", "ammo", "recipes" or "gear", with levels if given.
 -- Recipes and gear are only in the Deals list, so choosing them from Consumables goes there.
 function ns.SetDealFilter(key, min, max)
   local _, _, st = filterState()
