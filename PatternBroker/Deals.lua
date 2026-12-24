@@ -49,6 +49,18 @@ local VIEWS = {
     { key = "state",    label = "Status",    width = 75,  align = "LEFT" },
     { key = "reason",   label = "Deal",      width = 60,  align = "LEFT" },
   },
+  -- your own auctions that are up, and where each stands (Listings.lua: ns.MyAuctions)
+  auctions = {
+    { key = "name",    label = "Item",      width = 140, align = "LEFT" },
+    { key = "house",   label = "House",     width = 70,  align = "LEFT" },
+    { key = "left",    label = "Units",     width = 60,  align = "RIGHT" },
+    { key = "yours",   label = "Yours",     width = 70,  align = "RIGHT" },
+    { key = "lowest",  label = "Lowest",    width = 70,  align = "RIGHT" },
+    { key = "ahead",   label = "Ahead",     width = 50,  align = "RIGHT" },
+    { key = "daily",   label = "Sold/day",  width = 55,  align = "RIGHT" },
+    { key = "ends",    label = "Ends in",   width = 55,  align = "RIGHT" },
+    { key = "spot",    label = "Position",  width = 85,  align = "LEFT" },
+  },
   -- unusual moments: an empty house, a price far above or below what it usually sells for (the cloud finds them)
   outliers = {
     { key = "name",     label = "Item",      width = 160, align = "LEFT" },
@@ -83,20 +95,38 @@ local VIEWS = {
   },
 }
 local VIEW_ORDER = { { "consumables", "Consumables" }, { "deals", "Deals" }, { "outliers", "Outliers" },
-                     { "trades", "My trades" } }
+                     { "trades", "My trades" }, { "auctions", "My auctions" } }
 -- the three ways to look at your trades, switched with small buttons at the top while one of them is open
 local TRADE_VIEWS = { { "trades", "Each trade" }, { "items", "By item" }, { "history", "By day" } }
 local IS_TRADE_VIEW = { trades = true, items = true, history = true }
+local ANY_HOUSE = { trades = true, items = true, history = true, auctions = true }   -- not for one auction house
 local ALL_VIEWS = {}                                 -- every view, for the rows' cells
 for _, v in ipairs(VIEW_ORDER) do ALL_VIEWS[#ALL_VIEWS + 1] = v end
 ALL_VIEWS[#ALL_VIEWS + 1] = { "items" }
 ALL_VIEWS[#ALL_VIEWS + 1] = { "history" }
-local VIEW_WIDTH = { consumables = 90, deals = 60, outliers = 70, trades = 80 }
+local VIEW_WIDTH = { consumables = 85, deals = 50, outliers = 62, trades = 70, auctions = 82 }
 local DEFAULT_SORT = { deals = { "rank", false },
                        trades = { "t", true }, consumables = { "rank", false },
-                       items = { "made", true }, history = { "name", false }, outliers = { "rank", false } }
+                       items = { "made", true }, history = { "name", false }, outliers = { "rank", false },
+                       auctions = { "rank", false } }
+
+-- where your auction stands: what the Position column says, and its colour
+local SPOTS = {
+  lowest  = { "Lowest",      0.3, 1, 0.3 },
+  some    = { "Some ahead",  1, 0.82, 0 },
+  many    = { "Many ahead",  1, 0.35, 0.3 },
+  unknown = { "Can't tell",  0.6, 0.6, 0.6 },
+}
 
 local HEADER_HELP = {
+  left     = "Units still for sale, and in brackets how many auctions they are in.",
+  yours    = "Your price for one.",
+  lowest   = "The lowest price for one there now, from the newest prices the addon has.",
+  ahead    = "Units other people list cheaper than yours: these sell first. Your own never count.",
+  daily    = "Units sold a day there, all prices.",
+  ends     = "Time left on the first of them to end.",
+  spot     = "Green: nobody is cheaper. Yellow: some are cheaper. Red: more are cheaper than sell in a day, so yours "
+          .. "will probably come back unsold.",
   what     = "Empty: none listed here, though it usually sells 100+ a day. High: the lowest is 1.5x or more what it "
           .. "usually sells for. Low: the lowest is 60% or less of it.",
   now      = "The lowest listed now (for an empty house: when it was last seen).",
@@ -247,6 +277,27 @@ local function filterText()
   elseif f.levels and r.min then text = string.format("%s for level %d and up", text, r.min)
   elseif f.levels and r.max then text = string.format("%s for up to level %d", text, r.max) end
   return text
+end
+
+local function hours(t)
+  local h = (t - ns.now()) / 3600
+  return h >= 1 and string.format("%d h", math.floor(h + 0.5)) or string.format("%d min", math.max(0, math.floor(h * 60 + 0.5)))
+end
+
+-- My auctions view: what you have up at every house, the ones furthest behind first
+local function loadAuctions()
+  wipe(deals)
+  local missing = false
+  for i, g in ipairs(ns.MyAuctions()) do
+    local name, quality, icon = itemInfo(g.item)
+    if not name then missing = true end
+    deals[#deals + 1] = {
+      rank = i, id = g.item, name = name or ("item " .. g.item), named = name ~= nil, quality = quality, icon = icon,
+      house = g.kind, left = g.units, yours = g.price, lowest = g.low, ahead = g.ahead, daily = g.perDay, ends = g.ends,
+      spot = -g.order, where = g.spot, auction = g,
+    }
+  end
+  return missing
 end
 
 -- My trades view: every trade, from any auction house, newest first
@@ -498,6 +549,7 @@ end
 local function loadDeals()
   if view == "consumables" then return loadConsumables() end
   if view == "trades" then return loadTrades() end
+  if view == "auctions" then return loadAuctions() end
   if view == "items" then return loadItems() end
   if view == "outliers" then return loadOutliers() end
   if view == "history" then return loadHistory() end
@@ -716,6 +768,20 @@ local function fillConsumableRow(row, d)
   cells.cconf:SetTextColor(confColor(d.cconf))
 end
 
+local function fillAuctionRow(row, d)
+  local cells, g, look = row.cells.auctions, d.auction, SPOTS[d.where]
+  cells.house:SetText(d.house)
+  cells.left:SetText(g.count > 1 and string.format("%d (%d)", d.left, g.count) or tostring(d.left))
+  cells.yours:SetText(d.yours and ns.Money(d.yours) or "no buyout")
+  cells.lowest:SetText(d.lowest and ns.Money(d.lowest) or "-")
+  cells.ahead:SetText(g.ahead and g.ahead .. (g.more and "+" or "") or "?")
+  cells.daily:SetText(d.daily and perDayText(d.daily) or "?")
+  cells.ends:SetText(d.ends and hours(d.ends) or "?")
+  cells.spot:SetText(look[1])
+  for _, key in ipairs({ "yours", "ahead", "spot" }) do cells[key]:SetTextColor(look[2], look[3], look[4]) end
+  row.tint:SetColorTexture(look[2], look[3], look[4], d.where == "unknown" and 0.04 or 0.13)
+end
+
 local function fillTradeRow(row, d)
   local cells = row.cells.trades
   cells.t:SetText(date("%d %b %H:%M", d.t))
@@ -831,6 +897,8 @@ local function update()
     else
       row:Hide()
     end
+    row.tint:SetShown(d ~= nil and view == "auctions")
+    if d and view == "auctions" then fillAuctionRow(row, d) end
     if d and view == "trades" then fillTradeRow(row, d) end
     if d and view == "items" then fillItemRow(row, d) end
     if d and view == "outliers" then fillOutlierRow(row, d) end
@@ -863,7 +931,7 @@ local function update()
   local stale = house and house.snapshot and ns.now() - house.snapshot > 2 * 3600 and view == "deals" and not scanUsed
   panel.status:SetTextColor(stale and 1 or 1, stale and 0.35 or 0.82, stale and 0.3 or 0)
   if view == "consumables" then
-    panel.status:SetText(house and string.format("Buy at %s - %d consumable flip%s - %s", kind, n, n == 1 and "" or "s",
+    panel.status:SetText(house and string.format("Buy at %s - %d flip%s - %s", kind, n, n == 1 and "" or "s",
       newest) or "No price data loaded")
     panel.empty:SetText(n > 0 and "" or "No consumable flips from this auction house right now.\n"
       .. "Try the other house with the buttons on the right, or start play mode and /reload.")
@@ -879,6 +947,17 @@ local function update()
     panel.totals:SetText(n > 0 and historyTotals() or "")
     panel.empty:SetText(n > 0 and "" or "No sales or purchases yet.\nPurchases are tracked as you make them; sales come "
       .. "from your \"Auction successful\" mail,\nso open your mailbox to bring them in.")
+  elseif view == "auctions" then
+    local count, seen = { lowest = 0, some = 0, many = 0, unknown = 0 }, nil
+    for _, d in ipairs(deals) do
+      count[d.where] = count[d.where] + 1
+      if d.auction.seen and (not seen or d.auction.seen < seen) then seen = d.auction.seen end
+    end
+    panel.status:SetText(n == 0 and "My auctions - none up" or string.format(
+      "|cff4dff4d%d lowest|r, |cffffd100%d with some ahead|r, |cffff594d%d with many ahead|r%s%s", count.lowest, count.some, count.many,
+      count.unknown > 0 and string.format(", %d can't tell", count.unknown) or "", seen and " - seen " .. ns.Ago(seen) or ""))
+    panel.empty:SetText(n > 0 and "" or "You have no auctions up, or the addon hasn't seen them yet.\n"
+      .. "Open the auction house once: it reads your list by itself.")
   elseif view == "trades" then
     panel.status:SetText(tradesStatus())
     panel.totals:SetText(tradesTotals())
@@ -907,7 +986,7 @@ local function update()
   if panel.updateFilters then panel.updateFilters() end
   if panel.hint then
     panel.hint:SetText(skipped > 0 and (view == "deals" or view == "consumables") and string.format(
-      "%d left out: too little per listing (/pb worth).", skipped) or "Click a column to sort. /reload loads new prices.")
+      "%d left out: too little per listing (/pb worth).", skipped) or view == "auctions" and "Red: more ahead of yours than sell in a day. Click a row for more." or "Click a column to sort. /reload loads new prices.")
   end
   panel.empty:SetShown(n == 0)
   local hasAuctionator = auctionatorAPI() ~= nil
@@ -924,12 +1003,16 @@ local function update()
     panel.status:SetPoint("LEFT", panel.lastViewButton, "RIGHT", 10, 0)
   end
   -- stop short of the auction house buttons on the right: a long status ends in "..." instead of overlapping
-  panel.status:SetPoint("RIGHT", panel, "RIGHT", -195, 0)
+  panel.status:SetPoint("RIGHT", panel, "RIGHT", ANY_HOUSE[view] and -10 or -168, 0)
   panel.status:SetJustifyH("LEFT")
   if panel.status.SetWordWrap then panel.status:SetWordWrap(false) end
   local age = ns.PricesAge()
   if panel.reload then panel.reload:SetShown(view == "deals" and age ~= nil and age > ns.STALE_AFTER) end
   if panel.hint then panel.hint:SetShown(not IS_TRADE_VIEW[view]) end   -- the totals line needs the whole width
+  local at, of = ns.CheckProgress()
+  panel.check:SetShown(view == "auctions" and atAH and n > 0)
+  panel.check:SetEnabled(at == nil)
+  panel.check:SetText(at and string.format("Checking %d of %d", at, of) or "Check prices now")
   panel.searchAll:SetShown(view == "deals" and n > 0 and hasAuctionator and atAH)
   panel.saveList:SetShown(view == "deals" and n > 0 and hasAuctionator)
   panel.saveList:ClearAllPoints()
@@ -962,7 +1045,7 @@ local function refresh()
     local b = panel.kindButtons[k]
     local present = false
     for _, have in ipairs(kinds) do if have == k then present = true end end
-    b:SetShown(present and #kinds > 1)
+    b:SetShown(present and #kinds > 1 and not ANY_HOUSE[view])
     b:SetEnabled(k ~= kind)
     if present then
       b:ClearAllPoints()
@@ -1049,6 +1132,35 @@ local function createHeader(parent, columns)
   line:SetPoint("BOTTOMLEFT")
   line:SetPoint("BOTTOMRIGHT")
   return header
+end
+
+-- One of your auctions, in words: { text, r, g, b } lines
+function ns.AuctionText(g)
+  local out = {}
+  local function add(text, r, gr, b) out[#out + 1] = { text, r or 0.9, gr or 0.9, b or 0.9 } end
+  local look = SPOTS[g.spot]
+  add(string.format("%d at %s for %s each%s.", g.units, g.kind, g.price and ns.Money(g.price) or "no buyout",
+    g.count > 1 and string.format(", in %d auctions", g.count) or ""), 1, 0.82, 0)
+  if g.spot == "lowest" then
+    add("Nobody is cheaper than yours.", look[2], look[3], look[4])
+    if (g.same or 0) > 0 then add(string.format("Others have %d at the same price.", g.same)) end
+  elseif g.spot == "unknown" then
+    add(not g.price and "It has no buyout price to compare." or g.versions and "Cheaper ones are listed, but this gear comes in "
+      .. "several versions (\"of the Monkey\") and they may be another one. Check prices now looks at yours only."
+      or g.t and "You have a cheaper one up yourself, and how many others are in between isn't known. Do a full scan or "
+      .. "use Check prices now." or "No prices for it yet.", look[2], look[3], look[4])
+  else
+    add(g.ahead and string.format("%s%d listed cheaper than yours, from %s. They sell first.", g.more and "At least " or "", g.ahead,
+      ns.Money(g.rival)) or string.format("The lowest is %s. How many are cheaper than yours isn't in the hourly prices: do a full "
+      .. "scan or use Check prices now.", ns.Money(g.rival)), look[2], look[3], look[4])
+    if g.perDay and g.ahead and g.perDay > 0 then
+      add(g.spot == "many" and string.format("Only about %s sell a day there, so yours will probably come back unsold.", perDayText(g.perDay))
+        or string.format("About %s sell a day there, so yours can still sell.", perDayText(g.perDay)))
+    end
+    add(string.format("To be the lowest again: cancel it and list at %s. Cancelling loses the deposit.", ns.Money(math.max(1, g.rival - 1))))
+  end
+  if g.t then add("Prices from " .. ns.Ago(g.t) .. ".", 0.7, 0.7, 0.7) end
+  return out
 end
 
 local whyTip, whyFor
@@ -1198,6 +1310,13 @@ local function showWhy(row)
           "-" .. ns.Money(t.cost or 0), 0.9, 0.9, 0.9, 1, 0.6, 0.4)
       end
     end
+  elseif view == "auctions" then
+    for _, l in ipairs(ns.AuctionText(d.auction)) do whyTip:AddLine(l[1], l[2], l[3], l[4], true) end
+    local timing = ns.TimingText(d.id, d.house)
+    if timing then
+      whyTip:AddLine(" ")
+      whyTip:AddLine(timing, 0.6, 0.85, 1, true)
+    end
   elseif view == "trades" then
     local t = d.trade
     local when = date and date("%a %d %b %H:%M", t.t) or tostring(t.t)
@@ -1245,6 +1364,9 @@ local function createRow(parent, i)
     bg:SetAllPoints()
     bg:SetColorTexture(1, 1, 1, 0.03)
   end
+  row.tint = row:CreateTexture(nil, "BORDER")             -- My auctions: green, yellow or red
+  row.tint:SetAllPoints()
+  row.tint:Hide()
   local hl = row:CreateTexture(nil, "HIGHLIGHT")
   hl:SetAllPoints()
   hl:SetColorTexture(1, 1, 1, 0.08)
@@ -1292,7 +1414,7 @@ local function createRow(parent, i)
     if not self.deal then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetItemByID(self.deal.id)
-    GameTooltip:AddLine("Click for why it is listed", 0.5, 0.8, 1)
+    GameTooltip:AddLine(view == "auctions" and "Click to see where yours stands" or "Click for why it is listed", 0.5, 0.8, 1)
     if atAuctionHouse() then GameTooltip:AddLine("Shift-click to search for it in the Buy tab", 0.5, 0.8, 1) end
     GameTooltip:Show()
   end)
@@ -1364,7 +1486,7 @@ local function createPanel()
     prevTrade = b
   end
 
-  panel.status = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+  panel.status = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
   panel.status:SetPoint("LEFT", prevView, "RIGHT", 10, 0)
 
   -- shown when the loaded prices are over an hour old: play mode has newer ones on disk, a reload loads them
@@ -1385,7 +1507,7 @@ local function createPanel()
   panel.kindButtons = {}                 -- placed in refresh(), so there is no gap for a missing house
   for _, k in ipairs(KINDS) do
     local b = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    b:SetSize(90, 22)
+    b:SetSize(76, 22)
     b:SetText(k)
     b:SetScript("OnClick", function() kind = k; ns.HideWhy(); refresh() end)
     b:Hide()
@@ -1416,6 +1538,20 @@ local function createPanel()
   panel.totals:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -12, 12)
   panel.totals:SetJustifyH("LEFT")
   panel.totals:Hide()
+
+  panel.check = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+  panel.check:SetSize(150, 22)
+  panel.check:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 10, 8)
+  panel.check:SetScript("OnClick", function() ns.CheckMyAuctions(); update() end)
+  panel.check:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText("Check prices now")
+    GameTooltip:AddLine("Searches for each thing you have up at this auction house and brings the colours up to date. "
+      .. "It only looks: it never buys, cancels or lists anything.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  panel.check:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  panel.check:Hide()
 
   panel.searchAll = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
   panel.searchAll:SetSize(200, 22)

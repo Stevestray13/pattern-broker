@@ -201,6 +201,18 @@ houses, and high prices for items you've bought before).
 **Consumables** (and ammunition) selling under **150 a day** at the house you'd sell at are left out of every
 trade list: the Consumables list, the flips, and the flips your own scan works out.
 
+### My auctions
+The Deals window's **My auctions** tab (or `/pb auctions`) shows what you have up at both auction houses:
+- **Green:** nobody is cheaper than you.
+- **Yellow:** some are listed cheaper, but no more than sell in a day there.
+- **Red:** more are cheaper than sell in a day (and more than 3), so yours will probably come back unsold.
+- **Grey:** it can't tell. Click the row to see why.
+
+The ones furthest behind are on top. Click a row for how many are ahead, and the price that would make yours the lowest.
+Your own cheaper auctions never count as ahead of you. At the auction house, **Check prices now** searches for each thing
+you have up there and brings the colours up to date. Without it they are as new as your last scan, search or the hourly
+prices; the hourly prices only say that someone is cheaper, not how many (**?**). It never cancels or lists anything.
+
 ### Your sales history
 The Deals window's **My trades** has three views (buttons at the top): **Each trade**, **By item** and **By day**.
 - **By item:** bought, average buy price, sold, average sell price after the cut, gold received, profit, units still

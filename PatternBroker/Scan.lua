@@ -87,6 +87,7 @@ local function onCommodity(itemID)
   end
   local low, market, units = ns.Summarise(entries)
   if low then
+    ns.NoteBook(itemID, nil, entries)
     recordSearch(itemID, low, market, units, false, entries)
     ns.LearnName(itemID, ns.ItemName(itemID))
   end
@@ -107,6 +108,7 @@ local function onItem(itemKey)
   end
   local low, market, units = ns.Summarise(entries)
   if low then
+    ns.NoteBook(id, itemKey.itemSuffix, entries)
     recordSearch(id, low, market, units, isVersion(itemKey), entries)
     ns.LearnName(id, ns.ItemName(id))
   end
