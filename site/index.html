@@ -203,7 +203,7 @@ function applyLive() {
   let changed = false;
   for (const [kind, sc] of Object.entries(state.live.houses || {})) {
     const h = state.data.houses[kind];
-    if (!h || sc.t <= h.snapshot || state.liveUsed[kind] === sc.t) continue;
+    if (!h || sc.t <= h.snapshot || state.liveUsed[kind] === sc.t || !Object.keys(sc.items || {}).length) continue;
     for (const [id, [low, market, units]] of Object.entries(sc.items || {})) {
       const r = h.items[id];
       if (r) { r[0] = low; r[1] = market; r[2] = units; }
@@ -227,6 +227,120 @@ async function loadLive() {
 setInterval(() => { if (!document.hidden) loadLive(); }, 120000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadLive(); });
 
+// ---------------------------------------------------------------- the newest price at a house, and what it changes
+// The flips, consumables and outliers in data.json are worked out from the hourly prices. When your scan is newer,
+// they are worked out again here. The rules are the addon's (Core.lua: ns.LatestPrice, ns.ListPrice, ns.FreshFlip,
+// ns.FreshOutlier) and the engine's: keep them in step. A scan sent to the phone has no price levels, only the
+// lowest price, the average of the cheapest 15% and the number listed, so amounts to buy never go up here.
+const SPIKE_RATIO = 1.5, LOW_RATIO = 0.6, SPIKE_SELL_CAP = 2, EMPTY_MIN_PER_DAY = 100, MARKET_SHARE = 0.15;
+
+// { low, market, units, mine: true if from your scan }, { none: true, mine: true } when your newer scan found none
+// for sale, or null when nothing is known
+function latestPrice(id, kind) {
+  const h = state.data.houses[kind], t = state.liveUsed[kind], sc = t && ((state.live || {}).houses || {})[kind];
+  if (sc && sc.t === t) {
+    const r = sc.items[id];
+    return r ? { low: r[0], market: r[1], units: r[2], mine: true } : { none: true, mine: true };
+  }
+  const r = h && h.items[id];
+  return r ? { low: r[0], market: r[1], units: r[2], mine: false } : null;
+}
+
+// What to list yours at where the lowest is `low`: 1c under it. share = how much of the sales to count on (half
+// when it doesn't usually sell for that much). A price spike won't last, so profit then uses the usual price.
+function listPrice(id, kind, low, hourly) {
+  const r = state.data.houses[kind].items[id] || [];
+  const list = Math.max(1, low - 1), usual = Math.min(r[3] || low, r[4] || low, hourly || low);
+  if (low <= usual) return { list, share: 1 };
+  const avg = r[12] || r[13];                                   // average sale, 24 hours or else 7 days
+  if (avg && avg >= low * 0.98) return { list, share: 1 };
+  if (low >= usual * SPIKE_RATIO) return { list: Math.round(usual), share: 1, spike: true };
+  return { list, share: 0.5 };
+}
+
+// f = { id, buyAt, sellAt, buy, sell, units, profit, perDay, soldOut, keep: buy only up to this share of what
+// you get, minProfit }. Returns it with the newest prices: sell = the real lowest there (null with none listed),
+// list = the price to list yours at, each = what one costs on average, gone = true with no profit left.
+function freshFlip(f) {
+  const here = latestPrice(f.id, f.buyAt), there = latestPrice(f.id, f.sellAt), cut = cutOf(f.sellAt);
+  const paid = f.units > 0 ? f.sell * (1 - cut) - f.profit / f.units : f.buy;       // each, in the hourly data
+  const r = { ...f, noneHere: !!(here && here.none), listed: 0, spike: false };
+  let room;
+  if (there && there.low) {
+    const p = listPrice(f.id, f.sellAt, there.low, f.soldOut ? null : f.sell);
+    Object.assign(r, { soldOut: false, sell: there.low, list: p.list, spike: !!p.spike, listed: there.units });
+    room = Math.min(f.perDay * p.share, there.units / 2);
+  } else {
+    Object.assign(r, { soldOut: true, sell: null, list: f.sell });
+    room = f.perDay / 2;                                        // others will list it again before long
+  }
+  let units = Math.floor(Math.min(f.units, room));
+  if (here && here.low) r.buy = here.low;
+  r.each = paid;
+  if (here && here.mine) {
+    units = r.noneHere ? 0 : Math.min(units, here.units);
+    // a cheaper one may be the only one at that price, so a lower price here doesn't lower the average
+    if (here.low > f.buy) r.each = paid * here.low / f.buy;
+    // the cheapest 15% cost `market` each on average, so fewer than that can't cost more
+    if (units <= Math.max(1, Math.round(here.units * MARKET_SHARE))) r.each = Math.min(r.each, here.market);
+    r.each = Math.max(r.each, here.low || 0);
+  }
+  const net = r.list * (1 - cut);
+  r.units = r.each <= net * f.keep ? Math.max(0, units) : 0;
+  r.profit = Math.round((net - r.each) * r.units);
+  r.gone = r.units === 0 || r.profit < f.minProfit;
+  if (r.gone) r.units = r.profit = 0;
+  r.netEach = net - r.each;
+  r.margin = net / r.each - 1;
+  r.checked = !!((here && here.mine) || (there && there.mine));
+  return r;
+}
+// Deal row: [item, buy price, sell price, units, profit, confidence, why, reasons, house to sell at, units a day sold
+// there at the price or more, their value a day]
+const freshDeals = () => Object.entries(state.data.deals || {}).flatMap(([buyAt, rows]) => rows.filter(d => d[8]).map(d =>
+  freshFlip({ id: d[0], buyAt, sellAt: d[8], buy: d[1], sell: d[2], units: d[3], profit: d[4], conf: d[5],
+    reasons: d[7] || [], perDay: d[9] || 0, soldOut: !!soldOutOf(d[0], d[8]),
+    keep: 0.85, minProfit: 2000 })));
+// Consumable row: [item, sell at, buy from, buy to, sell for, net each, margin per mille, sold a day there at the
+// price, units, profit, listed there at or under the price, 1 if sold out there, confidence]
+const freshConsumables = () => Object.entries(state.data.consumables || {}).flatMap(([buyAt, rows]) => rows.map(c =>
+  freshFlip({ id: c[0], buyAt, sellAt: c[1], buy: c[2], sell: c[4], units: c[8], profit: c[9], conf: c[12],
+    perDay: c[7] || 0, soldOut: !!c[11], keep: 0.95, minProfit: 100 })));
+
+// Outlier row: [empty|high|low, item, now (or last seen), usual sale price, ratio per mille, sold a day there, units
+// at that price, other house, its lowest, last seen, list at]. The same row with your newer prices, or null when it
+// isn't unusual any more. units is null when it isn't known how many are that cheap.
+function freshOutlier(o, kind) {
+  const now = latestPrice(o[1], kind), other = o[7] && latestPrice(o[1], o[7]), r = [...o];
+  if (other && other.mine) r[8] = other.none ? null : other.low;
+  if (!now || !now.mine) return r;
+  const usual = o[3] || 0;
+  if (now.none) {
+    if ((o[5] || 0) < EMPTY_MIN_PER_DAY) return null;
+    if (o[0] !== "empty") { r[0] = "empty"; r[4] = null; r[6] = 0; r[9] = state.data.houses[kind].snapshot; r[10] = usual; }
+    return r;
+  }
+  if (usual <= 0) return null;
+  const ratio = now.low / usual;
+  r[2] = now.low; r[4] = Math.round(ratio * 1000); r[9] = null;
+  if (ratio >= SPIKE_RATIO) { r[0] = "high"; r[6] = now.units; r[10] = Math.min(now.low - 1, Math.round(usual * SPIKE_SELL_CAP)); }
+  else if (ratio <= LOW_RATIO) { r[0] = "low"; r[6] = null; r[10] = null; }
+  else return null;
+  return r;
+}
+const freshOutliers = () => Object.entries(state.data.outliers || {}).map(([house, rows]) =>
+  [house, rows.map(o => freshOutlier(o, house)).filter(Boolean)]);
+
+// The words the flip cards share: what to pay, what it sells for there, and why one is marked "No profit"
+const buyText = f => f.noneHere ? `None listed at <b>${esc(f.buyAt)}</b> now`
+  : f.gone ? `<b>${esc(f.buyAt)}</b> ${money(f.buy)}`
+  : `Buy ${f.units} at <b>${esc(f.buyAt)}</b> ${money(f.buy)}` + (Math.round(f.each) > f.buy ? ` (about ${money(f.each)} each)` : "");
+const sellText = f => f.sell ? `lowest at <b>${esc(f.sellAt)}</b> ${money(f.sell)}` + (f.gone ? "" : `, list at ${money(f.list)}`)
+    + (f.spike ? ` <span class="bad">(far above usual: profit uses the usual price)</span>` : "")
+  : `none at <b>${esc(f.sellAt)}</b>, list at about ${money(f.list)}`;
+const flipBig = f => f.gone ? `<span class="sub">${f.noneHere ? "None left" : "No profit"}</span>` : `<span class="good">+${money(f.profit)}</span>`;
+const goneText = f => f.gone && !f.noneHere ? `<br><span class="bad">Not worth the trip at the newest prices.</span>` : "";
+
 // How fresh a price is: Blizzard publishes hourly, so up to about 75 minutes is as new as it gets
 const freshness = t => { const age = Date.now() / 1000 - t; return age < 4500 ? "fresh" : age < 10800 ? "stale" : "old"; };
 
@@ -247,7 +361,7 @@ function renderHouses() {
 
 // Volume, graded as the companion grades it: units a day sold at the deal's price at the house you sell at
 const volumeOf = perDayAt => perDayAt >= 1000 ? ["Very high volume", 1.5] : perDayAt >= 100 ? ["High volume", 1.25] : ["", 1];
-const score = d => d[4] * d[5] * volumeOf(d[9] || 0)[1];
+const score = f => f.profit * f.conf * volumeOf(f.perDay)[1];
 // When to list at a house, from the hourly data: [thin start hour UTC, usual lowest then, cheapest start hour UTC,
 // usual lowest then, days it ran out or nearly, days seen, start hour UTC of the most new listings]; shown on this
 // phone's clock
@@ -256,7 +370,8 @@ const hourSpan = utc => { const h = ((utc - new Date().getTimezoneOffset() / 60)
 // sold out at a house: none listed now, but seen in the last 3 days: [last seen, lowest then, usual, timing]
 const soldOutOf = (id, kind) => ((state.data.houses[kind] || {}).soldOut || {})[id];
 const soldOutText = (id, kind) => {
-  const g = soldOutOf(id, kind);
+  const g = soldOutOf(id, kind), now = latestPrice(id, kind);
+  if (now && now.low) return "";                                // your newer scan found some
   return g ? `<span class="good">None listed at ${esc(kind)} now</span> <span class="sub">(last ${money(g[1])} ${ago(g[0])},
     usual ${money(g[2])}): yours would set the price.</span>` : "";
 };
@@ -284,7 +399,7 @@ function render() {
     // price, ratio per mille, sold a day there, units at that price, other house, its lowest, last seen, list at]
     const WHAT = { empty: ["Empty", "g"], high: ["High", "bad"], low: ["Low", "good"] };
     const outFilter = store.get("pb.outFilter") || "all";
-    let rows = Object.entries(state.data.outliers || {}).flatMap(([house, list]) => list.map((r, i) => [house, r, i]));
+    let rows = freshOutliers().flatMap(([house, list]) => list.map((r, i) => [house, r, i]));
     const counts = { all: rows.length };
     rows.forEach(([, r]) => { counts[r[0]] = (counts[r[0]] || 0) + 1; });
     if (outFilter !== "all") rows = rows.filter(([, r]) => r[0] === outFilter);
@@ -300,7 +415,7 @@ function render() {
             ? `Lowest at <b>${esc(house)}</b> is ${money(now)}, <b>${(ratio / 1000).toFixed(1)}×</b> its usual ${money(avg)} · ${perDay(perDayThere)} sell a day.
                List yours at about <b>${money(listAt)}</b>; don't buy here now.`
             : `Lowest at <b>${esc(house)}</b> is ${money(now)}, only <b>${Math.round(ratio / 10)}%</b> of its usual ${money(avg)}:
-               ${units} listed that cheap · ${perDay(perDayThere)} sell a day. A buy chance.`
+               ${units == null ? "" : `${units} listed that cheap · `}${perDay(perDayThere)} sell a day. A buy chance.`
               + (other && otherLow ? ` ${esc(other)}: ${money(otherLow)}.` : "");
           return card(id, `<span class="${cls}">${label}</span>`, detail);
         }).join("")
@@ -313,41 +428,35 @@ function render() {
   }
   if (state.tab === "deals" && flipMode === "cons") {
     // every consumable and ammunition flip, both directions, ranked by profit a day: the price gap after the cut
-    // times the units a day that sell at the other house. Row: [item, sell at, buy from, buy to, sell for, net each,
-    // margin per mille, sold a day there at the price, units, profit, listed there at or under the price,
-    // 1 if sold out there, confidence]
-    const rows = Object.entries(state.data.consumables || {}).flatMap(([buyAt, list]) => list.map(r => [buyAt, r]));
-    rows.sort((a, b) => b[1][9] - a[1][9]);
+    // times the units a day that sell at the other house
+    const rows = freshConsumables().sort((a, b) => b.profit - a.profit);
     m.innerHTML = chipRow("flipChips", FLIP_MODES, flipMode)
-      + (rows.length ? `<div class="section">Consumables: best flips by price gap × volume</div>` + rows.map(([buyAt, [id, sellAt, buy, buyTo, sell, netEach, margin, perDayAt, units, profit, ahead, soldOut, conf]]) =>
-        card(id, `<span class="good">+${money(profit)}</span>`,
-          `${volumeBadge(perDayAt)}Buy ${units} at <b>${esc(buyAt)}</b> ${money(buy)}${buyTo !== buy ? `–${money(buyTo)}` : ""}
-           → sell at <b>${esc(sellAt)}</b> ${money(sell)}<br>
-           Gap <b>${pct(margin / 1000)}</b> after the cut (${money(netEach)} each) · sells there: <b>${perDay(perDayAt)}</b> a day
-           · ${soldOut ? "" : `${ahead} listed there at or under it`}`
-          + (soldOutText(id, sellAt) ? `<br>${soldOutText(id, sellAt)}` : "")
-          + (timingText(id, sellAt) ? `<br>${timingText(id, sellAt)}` : ""),
-          `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`)).join("")
+      + (rows.length ? `<div class="section">Consumables: best flips by price gap × volume</div>` + rows.map(f =>
+        card(f.id, flipBig(f),
+          `${volumeBadge(f.perDay)}${buyText(f)} → ${sellText(f)}${goneText(f)}<br>
+           ${f.gone ? "" : `Gap <b>${pct(f.margin)}</b> after the cut (${money(f.netEach)} each) · `}sells there: <b>${perDay(f.perDay)}</b> a day
+           ${f.soldOut ? "" : `· ${f.listed.toLocaleString()} listed there`}`
+          + (soldOutText(f.id, f.sellAt) ? `<br>${soldOutText(f.id, f.sellAt)}` : "")
+          + (timingText(f.id, f.sellAt) ? `<br>${timingText(f.id, f.sellAt)}` : ""),
+          `<div class="conf" title="confidence ${f.conf}"><i style="width:${f.conf}%"></i></div>`)).join("")
       : `<div class="empty">No consumable flips right now.</div>`);
     m.querySelectorAll("#flipChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.flipMode", b.dataset.k); render(); });
     m.querySelectorAll(".card[data-id]").forEach(c => c.onclick = () => openItem(+c.dataset.id));
     return;
   }
   if (state.tab === "deals") {
-    // every flip from both houses, most profit first. Deal row: [item, buy price, sell price, units, profit,
-    // confidence, why, reasons, house to sell at, units a day sold there at the price or more, their value a day]
-    const flips = Object.entries(state.data.deals || {}).flatMap(([buyAt, rows]) => rows.filter(d => d[8]).map(d => [buyAt, d]));
-    // ranked like the companion ranks each house: profit x confidence, lifted for items that sell in bulk
-    flips.sort((a, b) => score(b[1]) - score(a[1]) || b[1][4] - a[1][4]);
-    m.innerHTML = chipRow("flipChips", FLIP_MODES, flipMode) + (flips.length ? `<div class="section">Buy at one auction house, sell at the other</div>` + flips.map(([buyAt, [id, low, sell, units, profit, conf, why, reasons, sellAt, perDayAt, valueAt]]) =>
-      card(id, `<span class="good">+${money(profit)}</span>`,
-        `${volumeBadge(perDayAt)}Buy ${units} at <b>${esc(buyAt)}</b> ${money(low)} → sell at <b>${esc(sellAt)}</b> ${money(sell)}<br>
-         Sells there at that price: <b>${perDay(perDayAt)}</b> a day (${money(valueAt || 0)})
-         · last hour ${lastHour(((state.data.houses[sellAt] || {}).items || {})[id])}`
-         + (soldOutText(id, sellAt) ? `<br>${soldOutText(id, sellAt)}` : "")
-         + (timingText(id, sellAt) ? `<br>${timingText(id, sellAt)}` : ""),
-        `<div class="conf" title="confidence ${conf}"><i style="width:${conf}%"></i></div>`
-        + ((reasons || []).length ? `<details><summary class="sub">Why</summary>${reasons.map(r => `<div class="sub">${esc(r)}</div>`).join("")}</details>` : ""))).join("")
+    // every flip from both houses, ranked like the companion ranks each house: profit x confidence, lifted for
+    // items that sell in bulk. Ones with no profit left sink to the bottom.
+    const flips = freshDeals().sort((a, b) => score(b) - score(a) || b.profit - a.profit);
+    m.innerHTML = chipRow("flipChips", FLIP_MODES, flipMode) + (flips.length ? `<div class="section">Buy at one auction house, sell at the other</div>` + flips.map(f =>
+      card(f.id, flipBig(f),
+        `${volumeBadge(f.perDay)}${buyText(f)} → ${sellText(f)}${goneText(f)}<br>
+         Sells there: <b>${perDay(f.perDay)}</b> a day
+         · last hour ${lastHour(((state.data.houses[f.sellAt] || {}).items || {})[f.id])}`
+         + (soldOutText(f.id, f.sellAt) ? `<br>${soldOutText(f.id, f.sellAt)}` : "")
+         + (timingText(f.id, f.sellAt) ? `<br>${timingText(f.id, f.sellAt)}` : ""),
+        `<div class="conf" title="confidence ${f.conf}"><i style="width:${f.conf}%"></i></div>`
+        + (f.reasons.length ? `<details><summary class="sub">Why${f.checked ? " (from the hourly prices, before your scan)" : ""}</summary>${f.reasons.map(r => `<div class="sub">${esc(r)}</div>`).join("")}</details>` : ""))).join("")
       : `<div class="empty">No flips right now.<br><br>A flip needs 10 hours of prices, and proof from recorded sales that enough sells at the other auction house at the higher price.</div>`);
     m.querySelectorAll("#flipChips [data-k]").forEach(b => b.onclick = () => { store.set("pb.flipMode", b.dataset.k); render(); });
   } else if (state.tab === "now") {
@@ -406,15 +515,14 @@ function renderNow() {
             : `${esc(r[2])} · ${r[3]} came back by mail ${ago(r[8])}`)).join("");
   }
   // the best trades right now, from every list
-  const flips = Object.entries(d.deals || {}).flatMap(([buyAt, rows]) => rows.filter(r => r[8]).map(r => ({ id: r[0], buyAt, sellAt: r[8], buy: r[1], sell: r[2], units: r[3], profit: r[4], perDay: r[9] })))
-    .concat(Object.entries(d.consumables || {}).flatMap(([buyAt, rows]) => rows.map(r => ({ id: r[0], buyAt, sellAt: r[1], buy: r[2], sell: r[4], units: r[8], profit: r[9], perDay: r[7] }))));
+  const flips = freshDeals().concat(freshConsumables()).filter(f => !f.gone);
   const seen = new Set();
   const best = flips.sort((a, b) => b.profit - a.profit).filter(f => !seen.has(f.id + f.buyAt) && seen.add(f.id + f.buyAt)).slice(0, 4);
   html += head("Best flips now", "deals:all") + (best.length ? best.map(f => card(f.id, `<span class="good">+${money(f.profit)}</span>`,
-    `Buy ${f.units} at <b>${esc(f.buyAt)}</b> ${money(f.buy)} → sell at <b>${esc(f.sellAt)}</b> ${money(f.sell)} · ${perDay(f.perDay)} sell a day there`)).join("")
+    `${buyText(f)} → ${sellText(f)} · ${perDay(f.perDay)} sell a day there`)).join("")
     : `<div class="empty">No flips right now.</div>`);
   // outliers
-  const out = Object.entries(d.outliers || {}).flatMap(([house, rows]) => rows.slice(0, 3).map(r => [house, r])).slice(0, 4);
+  const out = freshOutliers().flatMap(([house, rows]) => rows.slice(0, 3).map(r => [house, r])).slice(0, 4);
   if (out.length) {
     const word = { empty: ["Empty", "g"], high: ["High", "bad"], low: ["Low", "good"] };
     html += head("Outliers", "deals:out") + out.map(([house, r]) => card(r[1], `<span class="${(word[r[0]] || [])[1] || ""}">${(word[r[0]] || [r[0]])[0]}</span>`,
@@ -801,10 +909,11 @@ function compareHouses(id) {
   const kinds = Object.keys(state.data.houses);
   const rows = kinds.map(k => state.data.houses[k].items[id] || null);
   const cell = (r, f) => r ? f(r) : `<span class="sub">none</span>`;
+  const now = kinds.map(k => latestPrice(id, k));
   const line = (label, f) => `<tr><td>${label}</td>${rows.map(r => `<td>${cell(r, f)}</td>`).join("")}</tr>`;
   return `<table class="vs"><tr><th></th>${kinds.map(k => `<th>${esc(k)}</th>`).join("")}</tr>
-    ${line("Lowest now", r => money(r[0]))}
-    ${line("Listed", r => r[2].toLocaleString())}
+    <tr><td>Lowest now</td>${now.map(p => `<td>${p && p.low ? money(p.low) : `<span class="sub">none</span>`}</td>`).join("")}</tr>
+    <tr><td>Listed</td>${now.map(p => `<td>${p && p.low ? p.units.toLocaleString() : 0}</td>`).join("")}</tr>
     ${line("Avg sale, 24 h", r => r[12] ? money(r[12]) : "–")}
     ${line("Avg sale, 7 days", r => r[13] ? money(r[13]) : "–")}
     ${line("Last sale", r => r[14] ? `${money(r[14])}<div class="sub">${ago(r[15])}</div>` : "–")}
